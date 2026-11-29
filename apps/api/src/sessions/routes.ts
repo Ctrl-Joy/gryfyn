@@ -1,6 +1,7 @@
 // HTTP API for sessions: REST, an SSE event stream with Last-Event-ID resume, and a terminal WebSocket
 // proxied to NAV's exec stream.
 import { randomBytes } from 'node:crypto';
+import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
@@ -66,6 +67,23 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sess
   app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/exec', async (req) => {
     const body = execBody.parse(req.body);
     return sessions.exec(req.params.id, body.command, { cwd: body.cwd, timeoutSeconds: body.timeoutSeconds, actor: 'user' });
+  });
+
+  // Download a file from the workspace (screenshots, logs, build output). Confined to /workspace.
+  const TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.html': 'text/plain; charset=utf-8' };
+  app.get<{ Params: { id: string } }>('/api/v1/sessions/:id/files', async (req, reply) => {
+    const q = z.object({ path: z.string().min(1).max(4096) }).parse(req.query);
+    const p = path.posix.resolve('/workspace', q.path);
+    if (!p.startsWith('/workspace/')) throw new SessionError(400, 'invalid_path', 'path must be inside /workspace');
+    const s = await sessions.get(req.params.id);
+    if ((s.status !== 'ready' && s.status !== 'running') || !s.sandboxId) throw new SessionError(409, 'invalid_state', `session is ${s.status}`);
+    const bytes = await nav.readFile(s.sandboxId, p);
+    // Served as data, never rendered as a page from GRYFYN's origin.
+    reply.header('content-type', TYPES[path.posix.extname(p).toLowerCase()] ?? 'application/octet-stream');
+    reply.header('content-disposition', `inline; filename="${path.posix.basename(p).replace(/[^\w.-]/g, '_')}"`);
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('content-security-policy', "default-src 'none'; sandbox");
+    return reply.send(Buffer.from(bytes));
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/pause', async (req) => sessions.pause(req.params.id));

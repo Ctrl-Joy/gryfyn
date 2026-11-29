@@ -23,7 +23,12 @@ import { SessionError, type SessionService } from '../sessions/service.ts';
 import { isTransientModelError, type Message, type MessageParam, type ModelClient } from './model.ts';
 import { ApprovalPolicy, DEFAULT_RULES } from './policy.ts';
 import { firstUserMessage } from './prompt.ts';
-import { IDEMPOTENT_TOOLS, inputSchemas, runSandboxTool, type ToolContext, type ToolName } from './tools.ts';
+import { IDEMPOTENT_TOOLS, inputSchemas, runSandboxTool, type ToolContext, type ToolImage, type ToolName } from './tools.ts';
+
+/** Whether this deployment offers the browser tool (it needs the GRYFYN workspace image). */
+export function browserEnabled(cfg: Config): boolean {
+  return cfg.GRYFYN_BROWSER_TOOL === '1' || (cfg.GRYFYN_BROWSER_TOOL === 'auto' && /(^|\/)gryfyn-workspace(:|@|$)/.test(cfg.GRYFYN_SANDBOX_IMAGE));
+}
 
 type Block = Anthropic.Beta.BetaContentBlockParam;
 interface ToolUse { type: 'tool_use'; id: string; name: string; input: unknown }
@@ -82,8 +87,16 @@ function toApproval(r: any): Approval {
 
 const newId = (prefix: string) => prefix + randomBytes(10).toString('hex').slice(0, 16);
 
-const toolResult = (id: string, content: string, isError = false): Block =>
-  ({ type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) });
+type ResultContent = string | ({ type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/png'; data: string } })[];
+
+const toolResult = (id: string, content: ResultContent, isError = false): Block =>
+  ({ type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) } as Block);
+
+/** Text plus images (screenshots) as tool_result content; plain text when there are no images. */
+function resultContent(text: string, images: ToolImage[] = []): ResultContent {
+  if (!images.length) return text;
+  return [{ type: 'text', text }, ...images.map((im) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: im.mediaType, data: im.data } }))];
+}
 
 const textOf = (content: unknown): string =>
   Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text as string).join('\n').trim() : '';
@@ -329,7 +342,7 @@ export class AgentEngine {
     if (!session.sandboxId) return { status: 'failed', stopReason: 'no_workspace' };
     const ctx: ToolContext = {
       nav: this.#nav, sandboxId: session.sandboxId, baseDir: session.repoUrl ? SANDBOX_REPO_DIR : '/workspace',
-      execTimeoutSeconds: this.#cfg.GRYFYN_EXEC_TIMEOUT_SECONDS, seen: new Map(),
+      execTimeoutSeconds: this.#cfg.GRYFYN_EXEC_TIMEOUT_SECONDS, seen: new Map(), browser: browserEnabled(this.#cfg),
     };
 
     for (;;) {
@@ -414,11 +427,12 @@ export class AgentEngine {
     for (let n = 0; n < uses.length; n++) {
       const tu = uses[n];
       const rec = await this.#toolCall(tu.id);
-      if (rec?.status === 'done') { results.push(toolResult(tu.id, rec.result ?? '', rec.is_error)); continue; }
+      if (rec?.status === 'done') { results.push(toolResult(tu.id, rec.result_blocks ?? rec.result ?? '', rec.is_error)); continue; }
 
-      const done = async (content: string, isError = false) => {
-        await this.#saveToolCall(sessionId, run.id, tu, 'done', content, isError);
-        results.push(toolResult(tu.id, content, isError));
+      const done = async (content: string, isError = false, images: ToolImage[] = []) => {
+        const rich = resultContent(content, images);
+        await this.#saveToolCall(sessionId, run.id, tu, 'done', content, isError, this.#db, typeof rich === 'string' ? null : rich);
+        results.push(toolResult(tu.id, rich, isError));
       };
 
       if (!(tu.name in inputSchemas)) { await done(`unknown tool ${tu.name}`, true); continue; }
@@ -484,7 +498,7 @@ export class AgentEngine {
       await this.#saveToolCall(sessionId, run.id, tu, 'started', null, false);
       await appendEvent(this.#db, sessionId, 'agent.tool.started', { runId: run.id, toolUseId: tu.id, tool: name, input: tu.input });
       const out = await runSandboxTool(name, tu.input, ctx);
-      await done(out.content, out.isError ?? false);
+      await done(out.content, out.isError ?? false, out.images);
       await appendEvent(this.#db, sessionId, 'agent.tool.finished', {
         runId: run.id, toolUseId: tu.id, tool: name, isError: out.isError ?? false, output: out.content, ...(out.meta ? { meta: out.meta } : {}) });
     }
@@ -497,13 +511,14 @@ export class AgentEngine {
     return rows[0] ?? null;
   }
 
-  async #saveToolCall(sessionId: string, runId: string, tu: ToolUse, status: 'started' | 'waiting' | 'done', result: string | null, isError: boolean, db: Db | pg.PoolClient = this.#db): Promise<void> {
+  async #saveToolCall(sessionId: string, runId: string, tu: ToolUse, status: 'started' | 'waiting' | 'done', result: string | null, isError: boolean,
+    db: Db | pg.PoolClient = this.#db, blocks: ResultContent | null = null): Promise<void> {
     await db.query(
-      `INSERT INTO agent_tool_calls (tool_use_id, session_id, run_id, name, input, status, result, is_error, finished_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $6 = 'done' THEN now() END)
+      `INSERT INTO agent_tool_calls (tool_use_id, session_id, run_id, name, input, status, result, is_error, finished_at, result_blocks)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $6 = 'done' THEN now() END, $9)
        ON CONFLICT (tool_use_id) DO UPDATE SET status = EXCLUDED.status, result = EXCLUDED.result, is_error = EXCLUDED.is_error,
-         run_id = EXCLUDED.run_id, finished_at = EXCLUDED.finished_at`,
-      [tu.id, sessionId, runId, tu.name, JSON.stringify(tu.input ?? {}), status, result, isError]);
+         run_id = EXCLUDED.run_id, finished_at = EXCLUDED.finished_at, result_blocks = EXCLUDED.result_blocks`,
+      [tu.id, sessionId, runId, tu.name, JSON.stringify(tu.input ?? {}), status, result, isError, blocks === null ? null : JSON.stringify(blocks)]);
   }
 
   async #approvalFor(toolUseId: string): Promise<Approval | null> {

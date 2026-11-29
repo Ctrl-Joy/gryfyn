@@ -2,7 +2,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
-import { AgentEngine } from './agent/engine.ts';
+import { AgentEngine, browserEnabled } from './agent/engine.ts';
 import { AnthropicModel, type ModelClient } from './agent/model.ts';
 import { registerAgentRoutes } from './agent/routes.ts';
 import type { Config } from './config.ts';
@@ -49,7 +49,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
   await bus.start();
   const sessions = new SessionService({ db, nav, cfg, allowLocalRepos: opts.allowLocalRepos });
   const model = opts.model !== undefined ? opts.model : cfg.ANTHROPIC_API_KEY
-    ? new AnthropicModel({ model: cfg.GRYFYN_MODEL, effort: cfg.GRYFYN_EFFORT, fallbacks: cfg.GRYFYN_MODEL_FALLBACKS, compactAtTokens: cfg.GRYFYN_COMPACT_AT_TOKENS })
+    ? new AnthropicModel({ model: cfg.GRYFYN_MODEL, effort: cfg.GRYFYN_EFFORT, fallbacks: cfg.GRYFYN_MODEL_FALLBACKS, compactAtTokens: cfg.GRYFYN_COMPACT_AT_TOKENS, browser: browserEnabled(cfg) })
     : null;
   const engine = new AgentEngine({ db, nav, sessions, cfg, model, ...opts.engine });
   sessions.setHooks({ onReady: (id) => engine.kick(id), onStopping: (id) => engine.onSessionStopping(id) });

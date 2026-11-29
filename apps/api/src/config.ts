@@ -52,6 +52,12 @@ const schema = z.object({
     return z.NEVER;
   }),
 
+  /**
+   * The agent's browser tool needs the GRYFYN workspace image (images/workspace). 'auto' turns it on when
+   * GRYFYN_SANDBOX_IMAGE is that image.
+   */
+  GRYFYN_BROWSER_TOOL: z.enum(['auto', '0', '1']).default('auto'),
+
   // ---- delivery and review (stage 3) ----
   /**
    * GitHub token (fine-grained PAT or App installation token) with contents and pull-requests write on the target

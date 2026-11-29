@@ -1,7 +1,7 @@
 // GRYFYN's tool surface. Every tool executes inside the session's NAV sandbox; nothing runs on the GRYFYN host.
 // Dedicated tools exist where the harness needs a hook (file edits get staleness checks, plans get rendered,
 // shell commands get an approval policy); `shell` covers everything else.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
@@ -24,6 +24,15 @@ export const inputSchemas = {
   update_plan: z.object({ steps: z.array(z.object({ title: z.string().min(1).max(300), status: z.enum(PLAN_STATUSES), note: z.string().max(1000).optional() })).min(1).max(50) }),
   ask_human: z.object({ question: z.string().min(1).max(4000) }),
   finish: z.object({ outcome: z.enum(['completed', 'blocked']), summary: z.string().min(1).max(20_000) }),
+  browser: z.object({
+    url: z.string().url().max(4000),
+    actions: z.array(z.object({
+      type: z.enum(['click', 'fill', 'press', 'wait_for', 'wait', 'goto']),
+      selector: z.string().max(1000).optional(), text: z.string().max(10_000).optional(), key: z.string().max(50).optional(),
+      ms: z.number().int().min(0).max(10_000).optional(), url: z.string().url().max(4000).optional(),
+    })).max(30).optional(),
+    full_page: z.boolean().optional(),
+  }),
 } as const;
 
 export type ToolName = keyof typeof inputSchemas;
@@ -105,8 +114,38 @@ export const TOOL_DEFINITIONS: Tool[] = [
   },
 ];
 
+const BROWSER_TOOL: Tool = {
+  name: 'browser',
+  description: 'Open a URL in headless Chromium inside your workspace, optionally perform actions, and get back the HTTP status, title, ' +
+    'visible text, console errors, page errors, failed requests and a screenshot. Use it to check web UI changes in the running app: ' +
+    'start the app in the background first (e.g. `nohup npm run dev > /tmp/app.log 2>&1 &` with shell), then open http://127.0.0.1:<port>. ' +
+    'The workspace has no internet access, so only local URLs work. Actions run in order and stop at the first failure.',
+  input_schema: obj({
+    url: { type: 'string', description: 'URL to open, e.g. http://127.0.0.1:3000/' },
+    actions: {
+      type: 'array',
+      items: obj({
+        type: { type: 'string', enum: ['click', 'fill', 'press', 'wait_for', 'wait', 'goto'] },
+        selector: { type: 'string', description: 'CSS or Playwright selector (click, fill, wait_for; optional for press)' },
+        text: { type: 'string', description: 'Text to type (fill)' },
+        key: { type: 'string', description: 'Key to press, e.g. Enter (press)' },
+        ms: { type: 'integer', description: 'Milliseconds to wait (wait), at most 10000' },
+        url: { type: 'string', description: 'URL to navigate to (goto)' },
+      }, ['type']),
+    },
+    full_page: { type: 'boolean', description: 'Screenshot the full scrollable page instead of the viewport.' },
+  }, ['url']),
+};
+
+/** The tools offered to the model. Fixed for a deployment, so the cached prompt prefix stays stable. */
+export function toolDefinitions(opts: { browser: boolean }): Tool[] {
+  if (!opts.browser) return TOOL_DEFINITIONS;
+  const i = TOOL_DEFINITIONS.findIndex((t) => t.name === 'update_plan');
+  return [...TOOL_DEFINITIONS.slice(0, i), BROWSER_TOOL, ...TOOL_DEFINITIONS.slice(i)];
+}
+
 /** Tools whose effects are safe to repeat; used when resuming a run that crashed mid-turn. */
-export const IDEMPOTENT_TOOLS = new Set<ToolName>(['read_file', 'search', 'update_plan']);
+export const IDEMPOTENT_TOOLS = new Set<ToolName>(['read_file', 'search', 'update_plan', 'browser']);
 
 export function truncate(s: string, max = MAX_RESULT_CHARS): string {
   if (s.length <= max) return s;
@@ -114,6 +153,7 @@ export function truncate(s: string, max = MAX_RESULT_CHARS): string {
   return `${s.slice(0, half)}\n\n…[${s.length - max} characters omitted]…\n\n${s.slice(-half)}`;
 }
 
+const randomBytesHex = (n: number) => randomBytes(n).toString('hex');
 const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const sha = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
 
@@ -134,9 +174,37 @@ export interface ToolContext {
   execTimeoutSeconds: number;
   /** sha256 of each file's content as the agent last saw it (read or written), keyed by absolute path. */
   seen: Map<string, string>;
+  /** Whether the workspace image has GRYFYN's browser helper. */
+  browser?: boolean;
 }
 
-export interface ToolOutput { content: string; isError?: boolean; meta?: Record<string, unknown> }
+export interface ToolImage { mediaType: 'image/png'; data: string }
+export interface ToolOutput { content: string; isError?: boolean; meta?: Record<string, unknown>; images?: ToolImage[] }
+
+/** Where the browser helper lives in the GRYFYN workspace image (images/workspace). */
+export const BROWSER_HELPER = '/opt/gryfyn/browser.mjs';
+const SCREENSHOT_DIR = '/workspace/.gryfyn/screenshots';
+/** Screenshots larger than this are kept in the workspace but not sent to the model. */
+const MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024;
+
+interface BrowserResult {
+  url: string; status: number | null; finalUrl: string | null; title: string | null; text: string;
+  consoleErrors: string[]; pageErrors: string[]; failedRequests: string[];
+  actions: { type: string; ok: boolean; error?: string; selector?: string }[]; screenshot: string | null; error: string | null;
+}
+
+export function formatBrowserResult(r: BrowserResult): string {
+  const lines = [`url: ${r.finalUrl ?? r.url}`, `status: ${r.status ?? 'none'}`, `title: ${r.title ?? ''}`];
+  if (r.error) lines.push(`error: ${r.error}`);
+  if (r.actions.length) lines.push('actions:', ...r.actions.map((a) => `  ${a.ok ? 'ok' : 'FAILED'} ${a.type}${a.selector ? ` ${a.selector}` : ''}${a.error ? ` — ${a.error}` : ''}`));
+  const list = (name: string, xs: string[]) => lines.push(`${name}: ${xs.length ? '' : 'none'}`, ...xs.slice(0, 20).map((x) => `  - ${x}`));
+  list('console errors', r.consoleErrors);
+  list('page errors', r.pageErrors);
+  list('failed requests', r.failedRequests);
+  lines.push('visible text:', r.text || '(empty)');
+  if (r.screenshot) lines.push(`screenshot: ${r.screenshot}`);
+  return lines.join('\n');
+}
 
 async function readText(ctx: ToolContext, abs: string): Promise<string> {
   const bytes = await ctx.nav.readFile(ctx.sandboxId, abs);
@@ -202,6 +270,32 @@ export async function runSandboxTool(name: ToolName, rawInput: unknown, ctx: Too
         const cmd = `grep -rnI ${i.fixed_strings ? '-F' : '-E'} --exclude-dir=.git --exclude-dir=node_modules -e ${shQuote(i.pattern)} ${shQuote(target)} | head -n 200`;
         const r = await ctx.nav.exec(ctx.sandboxId, cmd, { timeoutSeconds: 60 });
         return { content: truncate(r.stdout.trim() || 'no matches') };
+      }
+      case 'browser': {
+        const i = inputSchemas.browser.parse(rawInput);
+        if (!ctx.browser) throw new ToolError('the browser tool is not available in this workspace image');
+        const id = randomBytesHex(6);
+        const reqPath = `/workspace/.gryfyn/browser-${id}.json`;
+        const shot = `${SCREENSHOT_DIR}/${new Date().toISOString().replace(/[:.]/g, '-')}-${id}.png`;
+        await ctx.nav.exec(ctx.sandboxId, `mkdir -p ${SCREENSHOT_DIR}`, { timeoutSeconds: 30 });
+        await ctx.nav.writeFile(ctx.sandboxId, reqPath, Buffer.from(JSON.stringify({
+          url: i.url, actions: i.actions ?? [], fullPage: i.full_page ?? false, screenshot: shot,
+        })));
+        const r = await ctx.nav.exec(ctx.sandboxId, `node ${BROWSER_HELPER} ${shQuote(reqPath)}; rc=$?; rm -f ${shQuote(reqPath)}; exit $rc`, { timeoutSeconds: 180 });
+        const line = r.stdout.trim().split('\n').pop() ?? '';
+        let res: BrowserResult;
+        try { res = JSON.parse(line) as BrowserResult; }
+        catch { throw new ToolError(`browser failed (exit ${r.exitCode}): ${(r.stderr || r.stdout).slice(-1500)}`); }
+        const images: ToolImage[] = [];
+        if (res.screenshot) {
+          const png = await ctx.nav.readFile(ctx.sandboxId, res.screenshot);
+          if (png.length <= MAX_SCREENSHOT_BYTES) images.push({ mediaType: 'image/png', data: Buffer.from(png).toString('base64') });
+        }
+        const failed = !!res.error || res.actions.some((a) => !a.ok);
+        return {
+          content: truncate(formatBrowserResult(res)), isError: failed, images,
+          meta: { url: res.finalUrl ?? res.url, status: res.status, screenshot: res.screenshot, consoleErrors: res.consoleErrors.length, pageErrors: res.pageErrors.length },
+        };
       }
       default:
         throw new ToolError(`${name} is not a sandbox tool`);
