@@ -1,0 +1,36 @@
+# Deploy GRYFYN on NAV: `POST /workspaces/:ws/blueprints {name, repoUrl, branch}` (or Dashboard → Blueprints).
+# GRYFYN then runs on NAV, keeps its state in a NAV-managed Postgres, and creates its agent workspaces as NAV
+# sandboxes in the workspace named by NAV_WORKSPACE_ID. Nothing here depends on another hosting provider.
+databases:
+  - name: gryfyn-db
+    databaseName: gryfyn
+    user: gryfyn
+
+services:
+  - type: web
+    name: gryfyn
+    runtime: docker
+    dockerfilePath: Dockerfile
+    healthCheckPath: /api/v1/health
+    # One instance is enough to start; more are safe (agent runs are leased, events fan out over Postgres NOTIFY).
+    numInstances: 1
+    envVars:
+      - key: GRYFYN_DATABASE_URL
+        fromDatabase: { name: gryfyn-db, property: connectionString }
+      - key: GRYFYN_API_TOKEN
+        generateValue: true
+      - key: GRYFYN_HOST
+        value: 0.0.0.0
+      # Your NAV control plane as GRYFYN should reach it, e.g. https://dashboard.<your-nav-domain>.
+      - key: NAV_URL
+        sync: false
+      # A NAV API key (Account → API keys) with the developer role in NAV_WORKSPACE_ID.
+      - key: NAV_TOKEN
+        sync: false
+      - key: NAV_WORKSPACE_ID
+        sync: false
+      # Optional. Without it GRYFYN runs sessions (workspaces, exec, terminal, events) but no agent.
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GRYFYN_SANDBOX_IMAGE
+        value: node:22-bookworm

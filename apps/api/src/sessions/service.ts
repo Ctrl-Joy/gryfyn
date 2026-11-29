@@ -67,6 +67,14 @@ export function newSessionId(): string {
   return 'ses_' + randomBytes(10).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '').padEnd(12, '0').slice(0, 16);
 }
 
+/** Callbacks for the agent engine; kept as hooks so the session layer does not depend on it. */
+export interface SessionHooks {
+  /** A session's workspace became ready (after provisioning or resume). */
+  onReady?(id: string): void;
+  /** A session is stopping: abort any agent work for it. */
+  onStopping?(id: string): void;
+}
+
 export interface CreateSessionInput { title?: string; prompt: string; repoUrl?: string | null; repoRef?: string | null; parentId?: string | null }
 
 export class SessionService {
@@ -76,6 +84,7 @@ export class SessionService {
   readonly #allowLocalRepos: boolean;
   /** In-flight background operations, so tests and shutdown can wait for them. */
   readonly #inflight = new Set<Promise<unknown>>();
+  #hooks: SessionHooks = {};
 
   constructor(deps: { db: Db; nav: NavClient; cfg: Config; allowLocalRepos?: boolean }) {
     this.#db = deps.db;
@@ -83,6 +92,8 @@ export class SessionService {
     this.#cfg = deps.cfg;
     this.#allowLocalRepos = deps.allowLocalRepos ?? false;
   }
+
+  setHooks(hooks: SessionHooks): void { this.#hooks = hooks; }
 
   // ---- queries ---------------------------------------------------------------------------------------------
 
@@ -189,6 +200,7 @@ export class SessionService {
         }
       }
       await this.#transition(id, ['provisioning'], 'ready', { started_at: new Date() });
+      this.#hooks.onReady?.(id);
     } catch (err) {
       await this.#fail(id, `provisioning failed: ${(err as Error).message}`);
       throw err;
@@ -198,6 +210,7 @@ export class SessionService {
   async #fail(id: string, reason: string): Promise<void> {
     const s = await this.get(id).catch(() => null);
     if (!s || TERMINAL.includes(s.status)) return;
+    this.#hooks.onStopping?.(id);
     if (s.sandboxId) await this.#nav.deleteSandbox(s.sandboxId).catch(() => {});
     await this.#transition(id, ACTIVE.concat(['stopping', 'paused']), 'failed', {}, reason.slice(0, 2000)).catch(() => {});
   }
@@ -226,6 +239,22 @@ export class SessionService {
       stdout: r.stdout, stderr: r.stderr, stdoutTruncated: r.stdoutTruncated, stderrTruncated: r.stderrTruncated,
     });
     return r;
+  }
+
+  // ---- agent turns ----------------------------------------------------------------------------------------
+
+  /** ready → running when an agent run starts driving the session. Already running (crash recovery) is fine. */
+  async markAgentRunning(id: string): Promise<Session> {
+    const s = await this.get(id);
+    if (s.status === 'running') return s;
+    return this.#transition(id, ['ready'], 'running');
+  }
+
+  /** running → ready when the agent hands control back. No-op if the session already left `running`. */
+  async markAgentIdle(id: string, reason: string | null = null): Promise<void> {
+    await this.#transition(id, ['running'], 'ready', {}, reason).catch((err) => {
+      if (!(err instanceof SessionError && err.code === 'invalid_state')) throw err;
+    });
   }
 
   // ---- pause / resume / stop -------------------------------------------------------------------------------
@@ -273,6 +302,7 @@ export class SessionService {
       await this.#db.query('UPDATE sessions SET sandbox_id = $2, updated_at = now() WHERE id = $1', [id, sb.id]);
       await appendEvent(this.#db, id, 'workspace.created', { sandboxId: sb.id, fromSnapshotId: s.snapshotId, expiresAt: sb.expiresAt });
       await this.#transition(id, ['resuming'], 'ready');
+      this.#hooks.onReady?.(id);
     } catch (err) {
       await this.#fail(id, `resume failed: ${(err as Error).message}`);
     }
@@ -281,6 +311,7 @@ export class SessionService {
   /** Any non-terminal state → stopped. Deletes the sandbox; the snapshot (if any) is kept for audit. */
   async stop(id: string, reason = 'stopped by user'): Promise<Session> {
     await this.#transition(id, ACTIVE.concat(['paused']), 'stopping', {}, reason);
+    this.#hooks.onStopping?.(id);
     await this.#finishStop(id, reason);
     return this.get(id);
   }

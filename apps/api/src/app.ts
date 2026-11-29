@@ -2,6 +2,9 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
+import { AgentEngine } from './agent/engine.ts';
+import { AnthropicModel, type ModelClient } from './agent/model.ts';
+import { registerAgentRoutes } from './agent/routes.ts';
 import type { Config } from './config.ts';
 import { createDb, migrate, type Db } from './db.ts';
 import { NavClient, NavError } from './nav/client.ts';
@@ -15,18 +18,34 @@ export interface App {
   sessions: SessionService;
   bus: EventBus;
   nav: NavClient;
+  engine: AgentEngine;
   close(): Promise<void>;
 }
 
 const digest = (s: string) => createHash('sha256').update(s).digest();
 
-export async function buildApp(cfg: Config, opts: { allowLocalRepos?: boolean; logger?: boolean; reconcile?: boolean } = {}): Promise<App> {
+export interface BuildOptions {
+  allowLocalRepos?: boolean;
+  logger?: boolean;
+  reconcile?: boolean;
+  /** Overrides the model (tests). Default: AnthropicModel when ANTHROPIC_API_KEY is set, else no agent. */
+  model?: ModelClient | null;
+  /** Engine tuning (tests). */
+  engine?: { leaseMs?: number; retryDelaysMs?: number[]; instanceId?: string };
+}
+
+export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<App> {
   const db = createDb(cfg.GRYFYN_DATABASE_URL);
   await migrate(db);
   const nav = new NavClient({ url: cfg.NAV_URL, token: cfg.NAV_TOKEN, workspaceId: cfg.NAV_WORKSPACE_ID });
   const bus = new EventBus(cfg.GRYFYN_DATABASE_URL);
   await bus.start();
   const sessions = new SessionService({ db, nav, cfg, allowLocalRepos: opts.allowLocalRepos });
+  const model = opts.model !== undefined ? opts.model : cfg.ANTHROPIC_API_KEY
+    ? new AnthropicModel({ model: cfg.GRYFYN_MODEL, effort: cfg.GRYFYN_EFFORT, fallbacks: cfg.GRYFYN_MODEL_FALLBACKS, compactAtTokens: cfg.GRYFYN_COMPACT_AT_TOKENS })
+    : null;
+  const engine = new AgentEngine({ db, nav, sessions, cfg, model, ...opts.engine });
+  sessions.setHooks({ onReady: (id) => engine.kick(id), onStopping: (id) => engine.onSessionStopping(id) });
 
   const server = Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 });
   const expected = digest(cfg.GRYFYN_API_TOKEN);
@@ -57,23 +76,28 @@ export async function buildApp(cfg: Config, opts: { allowLocalRepos?: boolean; l
 
   server.get('/api/v1/health', async () => {
     await db.query('SELECT 1');
-    return { ok: true, service: 'gryfyn-api' };
+    return { ok: true, service: 'gryfyn-api', agent: engine.available ? { model: engine.model } : null };
   });
 
   registerSessionRoutes(server, { db, sessions, bus, nav });
+  registerAgentRoutes(server, { engine });
 
   let timer: NodeJS.Timeout | undefined;
   if (opts.reconcile ?? true) {
-    await sessions.reconcile();
-    timer = setInterval(() => { sessions.reconcile().catch((e) => server.log.error(e)); }, cfg.GRYFYN_RECONCILE_INTERVAL_MS);
+    const tick = async () => { await sessions.reconcile(); await engine.reconcile(); };
+    await tick();
+    timer = setInterval(() => { tick().catch((e) => server.log.error(e)); }, cfg.GRYFYN_RECONCILE_INTERVAL_MS);
     timer.unref();
   }
 
   return {
-    server, db, sessions, bus, nav,
+    server, db, sessions, bus, nav, engine,
     async close() {
       clearInterval(timer);
+      // In-flight model calls are abandoned; their runs keep their lease state and resume in the next process.
+      engine.abortAll();
       await server.close();
+      await engine.settle();
       await sessions.settle();
       await bus.stop();
       await db.end();

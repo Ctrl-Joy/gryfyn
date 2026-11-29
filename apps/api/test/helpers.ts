@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
-import { buildApp, type App } from '../src/app.ts';
+import { buildApp, type App, type BuildOptions } from '../src/app.ts';
 import { loadConfig, type Config } from '../src/config.ts';
 import type { Session, SessionStatus } from '../src/sessions/service.ts';
 
@@ -20,6 +20,7 @@ export function testConfig(overrides: Record<string, string> = {}): Config {
     GRYFYN_SANDBOX_PLAN: process.env.GRYFYN_SANDBOX_PLAN ?? 'small',
     GRYFYN_SESSION_MAX_SECONDS: '1800',
     GRYFYN_RECONCILE_INTERVAL_MS: '3600000',
+    ANTHROPIC_API_KEY: '',
     ...overrides,
   });
 }
@@ -31,8 +32,9 @@ export async function resetDatabase(url: string): Promise<void> {
   try { await c.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;'); } finally { await c.end(); }
 }
 
-export async function startApp(cfg: Config): Promise<{ app: App; base: string }> {
-  const app = await buildApp(cfg, { allowLocalRepos: true, reconcile: false });
+/** Starts the API on a random port. No model unless one is passed, so tests never call a real model by accident. */
+export async function startApp(cfg: Config, opts: BuildOptions = {}): Promise<{ app: App; base: string }> {
+  const app = await buildApp(cfg, { allowLocalRepos: true, reconcile: false, model: null, ...opts });
   await app.server.listen({ port: 0, host: '127.0.0.1' });
   const addr = app.server.server.address();
   if (!addr || typeof addr === 'string') throw new Error('no address');
@@ -76,4 +78,15 @@ export function makeFixtureRepo(): { url: string; head: string; dir: string } {
   git('add', '.');
   git('commit', '-q', '-m', 'fixture');
   return { url: pathToFileURL(dir).href, head: git('rev-parse', 'HEAD'), dir };
+}
+
+/** Polls `fn` until it returns a truthy value. */
+export async function waitFor<T>(what: string, fn: () => Promise<T | null | undefined | false>, timeoutMs = 120_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
 }

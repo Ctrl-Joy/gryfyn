@@ -46,7 +46,7 @@ The sandbox is untrusted (it runs model-written code). Everything privileged sta
 ## Session lifecycle (stage 1, implemented)
 
 ```
-pending → provisioning → ready ⇄ running        running = an agent turn is active (stage 2)
+pending → provisioning → ready ⇄ running        running = an agent run is driving the session
                            ↓ pause    ↑ resume
                         pausing → paused → resuming
 any active state → stopping → stopped;   errors → failed
@@ -61,12 +61,44 @@ any active state → stopping → stopped;   errors → failed
   (provisioning, pausing, resuming, stopping) and fails sessions whose sandbox NAV no longer has.
 - **Events**: append-only `session_events`; the row id is the SSE cursor, so clients resume with `Last-Event-ID`.
 
+## Agent engine (stage 2, implemented)
+
+`apps/api/src/agent/engine.ts`. One **run** is one autonomous work period in a session (the task, then follow-ups
+after a human message, a takeover or an approval). At most one run per session is active.
+
+- **State is in Postgres, not memory.** `agent_messages` holds the conversation exactly as exchanged with the
+  Messages API (append-only, so thinking and compaction blocks replay unchanged); `agent_tool_calls` holds each tool
+  call's status and result. The loop is a function of the last stored message: user → call the model; assistant
+  with tool calls → resolve them; assistant without → deliver human messages or end. So a run resumes anywhere.
+- **Crash safety.** A finished tool call is never re-run. A call interrupted mid-execution is re-run only if
+  idempotent (read, search, plan); otherwise the model is told its outcome is unknown. Runs are leased
+  (`lease_owner`/`lease_until`, renewed every turn and by a heartbeat); the reconciler resumes runs whose lease
+  expired, so several API replicas can share the work.
+- **Humans.** Messages go to `agent_inbox` and are delivered at the next turn boundary, together with tool results.
+  `ask_human` ends the run as `yielded/question`; the reply starts a follow-up run and becomes the tool's result.
+  Takeover (`yield`) and interrupt (`stop`) are read at every boundary and abort an in-flight model call; a running
+  command is never cut off halfway.
+- **Approvals.** `policy.ts` gates shell commands (push, publish, cloud/deploy CLIs, container engines, remote DB
+  clients, data uploads, deleting outside the workspace; operators add patterns). A gated call creates an
+  `approvals` row and the run waits (`waiting_approval`) with the session back to `ready`; the decision continues
+  the same run. Denied or expired requests reach the model as errors.
+- **Limits.** Per-run turn and output-token budgets, the session deadline, and server-side context compaction.
+- **Model.** `model.ts` (Claude Messages API, streaming, prompt caching of tools + system prompt, effort, refusal
+  fallbacks). Engine-level retries for transient errors on top of the SDK's own. Without `ANTHROPIC_API_KEY` the
+  engine is unavailable and GRYFYN is a session platform only.
+
+## Hosting on NAV
+
+GRYFYN deploys as a NAV blueprint ([`nav.yaml`](../nav.yaml)): a `docker`-runtime web service built from the
+repository's Dockerfile (`node:24-bookworm`, which ships git and tar) and a NAV-managed Postgres. It listens on
+NAV's `PORT`, health-checks on `/api/v1/health`, and creates agent workspaces as NAV sandboxes through the NAV API.
+
 ## Stages
 
 | Stage | Scope | Status |
 |---|---|---|
 | 1 | Session foundation on NAV: lifecycle, isolation, repo transfer, exec, terminal WS, SSE events, pause/resume, deadlines, crash recovery | **Done; 9 e2e tests pass against live NAV** |
-| 2 | GRYFYN agent engine: Anthropic tool-use loop, tools (shell, file read/write/edit, search, git), plan + progress tracking, context management (summarisation, budgets), step/turn/token limits, human messages mid-run, takeover (agent yields, terminal writable) | Next |
+| 2 | GRYFYN agent engine: Claude tool-use loop, tools (shell, file read/write/edit, search, plan, ask human, finish), plan tracking, context compaction, turn/token limits, approvals, human messages mid-run, takeover, crash-safe resume; GRYFYN deployable on NAV (`nav.yaml`) | **Done; 7 e2e tests pass against live NAV (scripted model)** |
 | 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | |
 | 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions | |
 | 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | |

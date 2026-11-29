@@ -11,6 +11,8 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export interface ModelClient {
   readonly model: string;
   createMessage(messages: MessageParam[], signal: AbortSignal): Promise<Message>;
+  /** Whether an error from createMessage is worth retrying. Defaults to isTransientModelError. */
+  isTransient?(err: unknown): boolean;
 }
 
 export interface AnthropicModelOptions {
