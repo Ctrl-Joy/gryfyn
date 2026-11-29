@@ -51,7 +51,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke test (as NAV runs sandboxes: read-only root, no network, no capabilities)
+      - name: "Smoke test (as NAV runs sandboxes: read-only root, no network, no capabilities)"
         run: |
           image="${IMAGE}:pw${PLAYWRIGHT}-${GITHUB_SHA::12}"
           docker run --rm --read-only --tmpfs /tmp --tmpfs /home/sandbox -e HOME=/home/sandbox \
