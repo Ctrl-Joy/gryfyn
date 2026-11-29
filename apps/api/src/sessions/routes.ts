@@ -1,0 +1,151 @@
+// HTTP API for sessions: REST, an SSE event stream with Last-Event-ID resume, and a terminal WebSocket
+// proxied to NAV's exec stream.
+import { randomBytes } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import type { FastifyInstance } from 'fastify';
+import { WebSocketServer, type WebSocket, type RawData } from 'ws';
+import { z } from 'zod';
+import type { Db } from '../db.ts';
+import type { NavClient } from '../nav/client.ts';
+import { appendEvent, listEvents, type EventBus } from './events.ts';
+import { SessionError, type SessionService, type SessionStatus } from './service.ts';
+
+const createBody = z.object({
+  title: z.string().max(200).optional(),
+  prompt: z.string().min(1).max(100_000),
+  repoUrl: z.string().max(2000).optional().nullable(),
+  repoRef: z.string().max(250).regex(/^[A-Za-z0-9._\/-]+$/, 'invalid ref').optional().nullable(),
+});
+const execBody = z.object({
+  command: z.string().min(1).max(64 * 1024),
+  cwd: z.string().max(4096).optional(),
+  timeoutSeconds: z.number().int().min(1).max(3600).optional(),
+});
+
+/** One-time, 60 s tickets for the terminal WebSocket (browsers cannot set Authorization on WebSockets). */
+class TicketStore {
+  #tickets = new Map<string, { sessionId: string; expires: number }>();
+  issue(sessionId: string): string {
+    const t = randomBytes(24).toString('base64url');
+    this.#tickets.set(t, { sessionId, expires: Date.now() + 60_000 });
+    return t;
+  }
+  redeem(ticket: string, sessionId: string): boolean {
+    const v = this.#tickets.get(ticket);
+    this.#tickets.delete(ticket);
+    for (const [k, x] of this.#tickets) if (x.expires < Date.now()) this.#tickets.delete(k);
+    return !!v && v.sessionId === sessionId && v.expires >= Date.now();
+  }
+}
+
+export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sessions: SessionService; bus: EventBus; nav: NavClient }): void {
+  const { db, sessions, bus, nav } = deps;
+  const tickets = new TicketStore();
+
+  app.post('/api/v1/sessions', async (req, reply) => {
+    const body = createBody.parse(req.body);
+    reply.code(201);
+    return sessions.create(body);
+  });
+
+  app.get('/api/v1/sessions', async (req) => {
+    const q = z.object({ status: z.string().optional(), limit: z.coerce.number().optional(), before: z.string().optional() }).parse(req.query);
+    const items = await sessions.list({ status: q.status?.split(',') as SessionStatus[] | undefined, limit: q.limit, before: q.before });
+    return { items };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/v1/sessions/:id', async (req) => sessions.get(req.params.id));
+
+  app.get<{ Params: { id: string } }>('/api/v1/sessions/:id/events', async (req) => {
+    const q = z.object({ after: z.string().regex(/^\d+$/).optional(), limit: z.coerce.number().int().min(1).max(1000).optional() }).parse(req.query);
+    await sessions.get(req.params.id);
+    return { items: await listEvents(db, req.params.id, q.after ?? '0', q.limit ?? 500) };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/exec', async (req) => {
+    const body = execBody.parse(req.body);
+    return sessions.exec(req.params.id, body.command, { cwd: body.cwd, timeoutSeconds: body.timeoutSeconds, actor: 'user' });
+  });
+
+  app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/pause', async (req) => sessions.pause(req.params.id));
+  app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/resume', async (req) => sessions.resume(req.params.id));
+  app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/stop', async (req) => sessions.stop(req.params.id));
+
+  app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/terminal-ticket', async (req) => {
+    const s = await sessions.get(req.params.id);
+    if (s.status !== 'ready' && s.status !== 'running') throw new SessionError(409, 'invalid_state', `session is ${s.status}`);
+    return { ticket: tickets.issue(s.id), expiresInSeconds: 60 };
+  });
+
+  // Server-sent events. Resumes from Last-Event-ID (or ?after=) so a reconnecting client misses nothing.
+  app.get<{ Params: { id: string } }>('/api/v1/sessions/:id/stream', async (req, reply) => {
+    await sessions.get(req.params.id);
+    const header = req.headers['last-event-id'];
+    let cursor = (typeof header === 'string' && /^\d+$/.test(header) ? header : undefined)
+      ?? ((req.query as { after?: string }).after?.match(/^\d+$/)?.[0]) ?? '0';
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    let closed = false; let draining = false; let again = false;
+    const drain = async () => {
+      if (draining) { again = true; return; }
+      draining = true;
+      try {
+        do {
+          again = false;
+          const evs = await listEvents(db, req.params.id, cursor, 500);
+          for (const ev of evs) {
+            if (closed) return;
+            res.write(`id: ${ev.id}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
+            cursor = ev.id;
+          }
+          if (evs.length === 500) again = true;
+        } while (again && !closed);
+      } catch { /* the next notification retries */ } finally { draining = false; }
+    };
+    const onEvent = () => { void drain(); };
+    const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
+    bus.on(`session:${req.params.id}`, onEvent);
+    bus.on('reconnected', onEvent);
+    req.raw.on('close', () => {
+      closed = true; clearInterval(ping);
+      bus.off(`session:${req.params.id}`, onEvent); bus.off('reconnected', onEvent);
+    });
+    await drain();
+  });
+
+  // Terminal: ws://…/api/v1/sessions/:id/terminal?ticket=… ↔ NAV /sandboxes/:id/exec/stream (same frame format).
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  app.server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const m = url.pathname.match(/^\/api\/v1\/sessions\/([a-z0-9_]+)\/terminal$/);
+    if (!m) { socket.destroy(); return; }
+    const sessionId = m[1];
+    if (!tickets.redeem(url.searchParams.get('ticket') ?? '', sessionId)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n'); socket.destroy(); return;
+    }
+    wss.handleUpgrade(req, socket, head, (client) => { void bridgeTerminal(client, sessionId); });
+  });
+
+  async function bridgeTerminal(client: WebSocket, sessionId: string): Promise<void> {
+    const s = await sessions.get(sessionId).catch(() => null);
+    if (!s?.sandboxId || (s.status !== 'ready' && s.status !== 'running')) { client.close(4409, 'session not ready'); return; }
+    const upstream = nav.openExecStream(s.sandboxId);
+    const pending: { data: RawData; binary: boolean }[] = [];
+    client.on('message', (data, binary) => {
+      if (upstream.readyState === upstream.OPEN) upstream.send(data, { binary });
+      else pending.push({ data, binary });
+    });
+    upstream.on('open', () => { for (const p of pending.splice(0)) upstream.send(p.data, { binary: p.binary }); });
+    upstream.on('message', (data, binary) => { if (client.readyState === client.OPEN) client.send(data, { binary }); });
+    const closeBoth = (code: number, why: string) => {
+      if (client.readyState === client.OPEN) client.close(code, why);
+      if (upstream.readyState === upstream.OPEN || upstream.readyState === upstream.CONNECTING) upstream.close();
+    };
+    upstream.on('close', () => closeBoth(1000, 'shell ended'));
+    upstream.on('error', (err) => closeBoth(1011, `workspace stream error: ${err.message}`.slice(0, 120)));
+    client.on('close', () => closeBoth(1000, 'client closed'));
+    await appendEvent(db, sessionId, 'terminal.attached', { actor: 'user' });
+  }
+}

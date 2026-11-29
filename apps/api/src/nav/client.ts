@@ -1,0 +1,119 @@
+// NAV Sandboxes client: the contract is NAV's docs/API.md ("Sandboxes"), see docs/contracts/NAV.md.
+// GRYFYN only talks to NAV through this module.
+import WebSocket from 'ws';
+
+export interface NavSandbox {
+  id: string;
+  workspaceId: string;
+  name: string | null;
+  image: string;
+  plan: string;
+  networkAccess: 'none' | 'egress';
+  status: string;
+  driver: string;
+  isolated: boolean;
+  egressFiltered: boolean;
+  expiresAt: string;
+  fromSnapshotId: string | null;
+}
+
+export interface NavExecResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  stdoutTruncated: boolean;
+  stderrTruncated: boolean;
+  timedOut: boolean;
+  durationMs: number;
+}
+
+export interface NavSnapshot { id: string; sandboxId: string; name: string | null; sizeBytes?: number; status?: string }
+
+export interface CreateSandboxInput {
+  name?: string;
+  image?: string;
+  plan?: string;
+  ttlSeconds?: number;
+  networkAccess?: 'none' | 'egress';
+  env?: Record<string, string>;
+  snapshotId?: string;
+}
+
+export class NavError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(`NAV ${status} ${code}: ${message}`);
+    this.name = 'NavError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class NavClient {
+  readonly #base: string;
+  readonly #token: string;
+  readonly #workspaceId: string;
+
+  constructor(opts: { url: string; token: string; workspaceId: string }) {
+    this.#base = opts.url.replace(/\/+$/, '') + '/api/v1';
+    this.#token = opts.token;
+    this.#workspaceId = opts.workspaceId;
+  }
+
+  async #request(method: string, path: string, init: { json?: unknown; body?: Uint8Array; timeoutMs?: number; raw?: boolean } = {}): Promise<Response> {
+    const headers: Record<string, string> = { authorization: `Bearer ${this.#token}` };
+    let body: BodyInit | undefined;
+    if (init.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(init.json); }
+    else if (init.body) { headers['content-type'] = 'application/octet-stream'; body = new Blob([init.body as Uint8Array<ArrayBuffer>]); }
+    const res = await fetch(this.#base + path, { method, headers, body, signal: AbortSignal.timeout(init.timeoutMs ?? 120_000) });
+    if (!res.ok) {
+      let code = 'http_error', message = res.statusText;
+      try { const e = (await res.json()) as { error?: { code?: string; message?: string } }; code = e.error?.code ?? code; message = e.error?.message ?? message; } catch { /* non-JSON error body */ }
+      throw new NavError(res.status, code, message);
+    }
+    return res;
+  }
+
+  async #json<T>(method: string, path: string, init: { json?: unknown; timeoutMs?: number } = {}): Promise<T> {
+    const res = await this.#request(method, path, init);
+    return (res.status === 204 ? undefined : await res.json()) as T;
+  }
+
+  createSandbox(input: CreateSandboxInput): Promise<NavSandbox> {
+    // Image pulls can take minutes on a cold node.
+    return this.#json('POST', `/workspaces/${this.#workspaceId}/sandboxes`, { json: input, timeoutMs: 600_000 });
+  }
+
+  getSandbox(id: string): Promise<NavSandbox> { return this.#json('GET', `/sandboxes/${id}`); }
+
+  async deleteSandbox(id: string): Promise<void> {
+    try { await this.#request('DELETE', `/sandboxes/${id}`); }
+    catch (err) { if (!(err instanceof NavError && err.status === 404)) throw err; }
+  }
+
+  exec(id: string, command: string, opts: { cwd?: string; env?: Record<string, string>; timeoutSeconds?: number; stdin?: string } = {}): Promise<NavExecResult> {
+    const timeoutMs = ((opts.timeoutSeconds ?? 60) + 30) * 1000;
+    return this.#json('POST', `/sandboxes/${id}/exec`, { json: { command, ...opts }, timeoutMs });
+  }
+
+  async writeFile(id: string, path: string, data: Uint8Array, mode?: string): Promise<void> {
+    const q = new URLSearchParams({ path }); if (mode) q.set('mode', mode);
+    await this.#request('PUT', `/sandboxes/${id}/files?${q}`, { body: data, timeoutMs: 300_000 });
+  }
+
+  async readFile(id: string, path: string): Promise<Uint8Array> {
+    const res = await this.#request('GET', `/sandboxes/${id}/files?${new URLSearchParams({ path })}`, { timeoutMs: 300_000 });
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
+  createSnapshot(id: string, name?: string): Promise<NavSnapshot> {
+    return this.#json('POST', `/sandboxes/${id}/snapshots`, { json: { name }, timeoutMs: 600_000 });
+  }
+
+  /** Opens NAV's exec stream (interactive shell when `command` is omitted). The caller owns the socket. */
+  openExecStream(id: string): WebSocket {
+    const wsUrl = this.#base.replace(/^http/, 'ws') + `/sandboxes/${id}/exec/stream`;
+    return new WebSocket(wsUrl, { headers: { authorization: `Bearer ${this.#token}` } });
+  }
+}

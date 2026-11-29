@@ -1,0 +1,75 @@
+# GRYFYN architecture
+
+GRYFYN is an autonomous cloud software engineer. A **session** is one task: GRYFYN provisions an isolated
+workspace on **NAV**, brings the repository in, runs its own agent loop (plan → act → observe) with a shell, editor
+and browser, validates the change with tests and **MANTIS** review, and delivers a pull request.
+
+```
+ GitHub / Sentry / Slack / schedules ─────► webhooks ─┐
+                                                       ▼
+ Web UI (React) ──REST · SSE · WS──►  GRYFYN API (apps/api, Fastify, Node 24)  ──►  PostgreSQL (gryfyn)
+                                      sessions · events · approvals · agent loop      sessions, event log,
+                                      reconciler · GitHub (trusted side)               plans, approvals
+                                         │                     │
+                         NAV REST + WS   │                     │  MANTIS REST (+ SSE)
+                                         ▼                     ▼
+                    NAV control plane ── sandboxes        MANTIS ── 7-agent review,
+                    + NAV Workflows (durable runs)        findings, validation
+                         │ docker driver
+                         ▼
+                    isolated containers (read-only root, no caps, cgroup limits, network none|filtered egress)
+```
+
+## Stack decision (from inspecting NAV and MANTIS)
+
+| Concern | Choice | Why |
+|---|---|---|
+| Language/runtime | TypeScript on Node 24, run directly (type stripping, no build step) | Same as NAV, so GRYFYN can reuse NAV's patterns and its `@nav/sandbox` contract types. MANTIS stays Rust and is consumed over HTTP. |
+| HTTP | Fastify 5, `ws`, `zod` | NAV's stack. |
+| Database | PostgreSQL (own `gryfyn` database) | NAV and MANTIS both use Postgres; LISTEN/NOTIFY gives cross-process fan-out without Redis. |
+| Durable workflows | **NAV Workflows**, not Temporal or Inngest | NAV already ships a replay-journal engine: child runs, durable sleep, retries with exponential backoff, idempotency keys, cancel/retry, run trees and logs (`packages/workflows`). Adding Temporal or Inngest would duplicate it and add a second control plane to operate. |
+| Sandboxes | NAV Sandboxes (docker driver) | Isolation is already implemented and tested in NAV (see contract). |
+| Code review | MANTIS REST API | Reused as-is; GRYFYN never re-implements review. |
+| Redis | Not used | Nothing needs it yet: Postgres covers queues (SKIP LOCKED), pub/sub (NOTIFY) and state. |
+| Browser automation | Playwright inside the sandbox image (stage 3) | Runs next to the app under test; screenshots come back as artifacts. |
+
+## Trust boundary
+
+The sandbox is untrusted (it runs model-written code). Everything privileged stays on the GRYFYN side:
+
+- **Git credentials never enter a sandbox.** GRYFYN clones on its side and uploads a tarball (`git/transfer.ts`);
+  stage 3 moves changes out as a patch and pushes from GRYFYN.
+- The NAV API key, GRYFYN API token and database URL are never passed into sandbox env (tested).
+- Sandboxes default to `networkAccess: none`. `egress` uses NAV's filtered bridge and is opt-in per deployment.
+- Every exec is audited by NAV and recorded as a GRYFYN session event.
+
+## Session lifecycle (stage 1, implemented)
+
+```
+pending → provisioning → ready ⇄ running        running = an agent turn is active (stage 2)
+                           ↓ pause    ↑ resume
+                        pausing → paused → resuming
+any active state → stopping → stopped;   errors → failed
+```
+
+- Transitions are compare-and-set `UPDATE`s; concurrent requests get `409 invalid_state`.
+- **Pause** = NAV snapshot of `/workspace` + delete the sandbox (nothing runs or costs while paused).
+  **Resume** = new sandbox from the snapshot. NAV has no native pause; this mapping needs no NAV change.
+- **Deadline**: every session has a wall-clock `deadline_at` (default 4 h). The sandbox TTL never outlives it, and
+  the reconciler stops overdue sessions, so an unattended session cannot run indefinitely.
+- **Recovery**: the reconciler runs at boot and every 30 s. It finishes transitions a crash interrupted
+  (provisioning, pausing, resuming, stopping) and fails sessions whose sandbox NAV no longer has.
+- **Events**: append-only `session_events`; the row id is the SSE cursor, so clients resume with `Last-Event-ID`.
+
+## Stages
+
+| Stage | Scope | Status |
+|---|---|---|
+| 1 | Session foundation on NAV: lifecycle, isolation, repo transfer, exec, terminal WS, SSE events, pause/resume, deadlines, crash recovery | **Done; 9 e2e tests pass against live NAV** |
+| 2 | GRYFYN agent engine: Anthropic tool-use loop, tools (shell, file read/write/edit, search, git), plan + progress tracking, context management (summarisation, budgets), step/turn/token limits, human messages mid-run, takeover (agent yields, terminal writable) | Next |
+| 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | |
+| 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions | |
+| 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | |
+
+Details of each external contract: [contracts/NAV.md](contracts/NAV.md), [contracts/MANTIS.md](contracts/MANTIS.md).
+Product research: [research/devin-spec.md](research/devin-spec.md).
