@@ -191,7 +191,9 @@ export class SessionService {
       });
       if (s.repoUrl) {
         await appendEvent(this.#db, id, 'repo.cloning', { url: s.repoUrl, ref: s.repoRef });
-        const clone = await cloneToTemp(this.#cfg.GRYFYN_DATA_DIR, { url: s.repoUrl, ref: s.repoRef });
+        // The GitHub token is only ever sent to github.com, and only from this (trusted) side.
+        const token = /^https:\/\/github\.com\//.test(s.repoUrl) ? this.#cfg.GRYFYN_GITHUB_TOKEN ?? null : null;
+        const clone = await cloneToTemp(this.#cfg.GRYFYN_DATA_DIR, { url: s.repoUrl, ref: s.repoRef, token });
         try {
           const bytes = await uploadRepo(this.#nav, sb.id, clone.dir);
           await appendEvent(this.#db, id, 'repo.ready', { head: clone.head, path: SANDBOX_REPO_DIR, bytes });

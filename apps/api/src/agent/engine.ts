@@ -130,6 +130,7 @@ export class AgentEngine {
   readonly #kicking = new Map<string, Promise<void>>();
   readonly #inflight = new Set<Promise<unknown>>();
   #closing = false;
+  #hooks: { onRunEnded?(run: AgentRun): void } = {};
 
   constructor(deps: AgentEngineDeps) {
     this.#db = deps.db;
@@ -142,6 +143,9 @@ export class AgentEngine {
     this.#leaseMs = deps.leaseMs ?? 60_000;
     this.#retryDelaysMs = deps.retryDelaysMs ?? [2_000, 10_000, 30_000];
   }
+
+  /** Hooks for later stages (delivery), kept out of the engine's dependencies. */
+  setHooks(hooks: { onRunEnded?(run: AgentRun): void }): void { this.#hooks = hooks; }
 
   get available(): boolean { return this.#model !== null; }
   get model(): string | null { return this.#model?.model ?? null; }
@@ -305,6 +309,7 @@ export class AgentEngine {
       turns: r.turns, inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens,
     });
     await this.#sessions.markAgentIdle(run.sessionId, ended ? `agent ${r.status}: ${r.stopReason}` : 'agent waiting for approval');
+    if (ended) this.#hooks.onRunEnded?.(r);
   }
 
   /** Reads human control and session state at a turn boundary. */

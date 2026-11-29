@@ -51,6 +51,38 @@ const schema = z.object({
     ctx.addIssue({ code: 'custom', message: 'must be a JSON array of valid regular expressions' });
     return z.NEVER;
   }),
+
+  // ---- delivery and review (stage 3) ----
+  /**
+   * GitHub token (fine-grained PAT or App installation token) with contents and pull-requests write on the target
+   * repositories. Used only on GRYFYN's side: to clone private repos, push gryfyn/<session> branches and open PRs.
+   */
+  GRYFYN_GITHUB_TOKEN: z.string().optional().transform((v) => v || undefined),
+  /** Deliver (push + PR + review) automatically when the agent finishes. */
+  GRYFYN_AUTO_DELIVER: z.enum(['0', '1']).default('1').transform((v) => v === '1'),
+  /** MANTIS base URL. Unset: PRs are delivered as drafts, unreviewed. */
+  GRYFYN_MANTIS_URL: z.string().optional().transform((v) => v || undefined),
+  /** MANTIS service token (Authorization: Bearer). */
+  GRYFYN_MANTIS_TOKEN: z.string().optional().transform((v) => v || undefined),
+  /** Development only: authenticate with MANTIS's dev login (MANTIS_AUTH_MODE=dev) instead of a token. */
+  GRYFYN_MANTIS_DEV_LOGIN: z.enum(['0', '1']).default('0').transform((v) => v === '1'),
+  /** 'github': MANTIS reviews the GitHub PR. 'local': MANTIS reads GRYFYN's mirror clone by path (same host). */
+  GRYFYN_MANTIS_MODE: z.enum(['github', 'local']).default('github'),
+  /** local mode: where GRYFYN keeps mirror clones; must be inside MANTIS_LOCAL_REPO_ROOTS. */
+  GRYFYN_MANTIS_MIRROR_DIR: z.string().default('/tmp/gryfyn-review-mirror'),
+  /** Review → fix rounds before handing to a human. */
+  GRYFYN_REVIEW_MAX_ROUNDS: z.coerce.number().int().min(1).max(10).default(3),
+  /** Lowest severity of an open, validated finding that blocks a PR from being marked ready. */
+  GRYFYN_REVIEW_BLOCKING_SEVERITY: z.enum(['critical', 'high', 'medium', 'low', 'info']).default('high'),
+  /** Also auto-fix findings from a mock (non-AI) MANTIS review. Off by default: a human decides on those. */
+  GRYFYN_REVIEW_FIX_MOCK: z.enum(['0', '1']).default('0').transform((v) => v === '1'),
+  GRYFYN_REVIEW_TIMEOUT_SECONDS: z.coerce.number().int().min(30).default(1800),
+  /** Path prefixes a delivered change may not touch without a human (JSON array). */
+  GRYFYN_PROTECTED_PATHS: z.string().default('[".github/workflows/",".github/actions/"]').transform((s, ctx) => {
+    try { const v = JSON.parse(s); if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v as string[]; } catch { /* below */ }
+    ctx.addIssue({ code: 'custom', message: 'must be a JSON array of path prefixes' });
+    return z.NEVER;
+  }),
 });
 
 export type Config = z.infer<typeof schema>;

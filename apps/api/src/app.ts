@@ -6,6 +6,10 @@ import { AgentEngine } from './agent/engine.ts';
 import { AnthropicModel, type ModelClient } from './agent/model.ts';
 import { registerAgentRoutes } from './agent/routes.ts';
 import type { Config } from './config.ts';
+import type { Forge } from './delivery/forge.ts';
+import { MantisClient } from './delivery/mantis.ts';
+import { registerDeliveryRoutes } from './delivery/routes.ts';
+import { DeliveryService } from './delivery/service.ts';
 import { createDb, migrate, type Db } from './db.ts';
 import { NavClient, NavError } from './nav/client.ts';
 import { EventBus } from './sessions/events.ts';
@@ -19,6 +23,7 @@ export interface App {
   bus: EventBus;
   nav: NavClient;
   engine: AgentEngine;
+  delivery: DeliveryService;
   close(): Promise<void>;
 }
 
@@ -32,6 +37,8 @@ export interface BuildOptions {
   model?: ModelClient | null;
   /** Engine tuning (tests). */
   engine?: { leaseMs?: number; retryDelaysMs?: number[]; instanceId?: string };
+  /** Overrides the forge per session (tests). */
+  forgeFor?: (s: import('./sessions/service.ts').Session) => Forge | null;
 }
 
 export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<App> {
@@ -46,6 +53,11 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
     : null;
   const engine = new AgentEngine({ db, nav, sessions, cfg, model, ...opts.engine });
   sessions.setHooks({ onReady: (id) => engine.kick(id), onStopping: (id) => engine.onSessionStopping(id) });
+  const mantis = cfg.GRYFYN_MANTIS_URL
+    ? new MantisClient({ url: cfg.GRYFYN_MANTIS_URL, token: cfg.GRYFYN_MANTIS_TOKEN, devLogin: cfg.GRYFYN_MANTIS_DEV_LOGIN })
+    : null;
+  const delivery = new DeliveryService({ db, nav, sessions, engine, cfg, mantis, allowLocalRepos: opts.allowLocalRepos ?? false, forgeFor: opts.forgeFor });
+  engine.setHooks({ onRunEnded: (run) => delivery.onRunEnded(run) });
 
   const server = Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 });
   const expected = digest(cfg.GRYFYN_API_TOKEN);
@@ -81,23 +93,25 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 
   registerSessionRoutes(server, { db, sessions, bus, nav });
   registerAgentRoutes(server, { engine });
+  registerDeliveryRoutes(server, { delivery });
 
   let timer: NodeJS.Timeout | undefined;
   if (opts.reconcile ?? true) {
-    const tick = async () => { await sessions.reconcile(); await engine.reconcile(); };
+    const tick = async () => { await sessions.reconcile(); await engine.reconcile(); await delivery.reconcile(); };
     await tick();
     timer = setInterval(() => { tick().catch((e) => server.log.error(e)); }, cfg.GRYFYN_RECONCILE_INTERVAL_MS);
     timer.unref();
   }
 
   return {
-    server, db, sessions, bus, nav, engine,
+    server, db, sessions, bus, nav, engine, delivery,
     async close() {
       clearInterval(timer);
       // In-flight model calls are abandoned; their runs keep their lease state and resume in the next process.
       engine.abortAll();
       await server.close();
       await engine.settle();
+      await delivery.settle();
       await sessions.settle();
       await bus.stop();
       await db.end();

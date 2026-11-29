@@ -87,6 +87,28 @@ after a human message, a takeover or an approval). At most one run per session i
   fallbacks). Engine-level retries for transient errors on top of the SDK's own. Without `ANTHROPIC_API_KEY` the
   engine is unavailable and GRYFYN is a session platform only.
 
+## Delivery and review (stage 3, delivery + review loop implemented)
+
+`apps/api/src/delivery/`. Starts when a run ends with `finish(completed)` (or `POST /deliver`).
+
+1. **Export** (`git.ts`): in the sandbox, commit anything left uncommitted (as GRYFYN), check the branch still
+   descends from the session's base commit, and `git bundle create base..HEAD`. GRYFYN reads the bundle (≤ 45 MiB).
+2. **Apply** on the trusted side: a fresh clone, `git bundle verify`, then only `git fetch` from the bundle into
+   `gryfyn/<session>` — no checkout, hooks disabled (`core.hooksPath=/dev/null`), and the fetched head must equal
+   the head the sandbox reported. Nothing from the sandbox executes on GRYFYN's side.
+3. **Push + draft PR** (`forge.ts`): GitHub with `GRYFYN_GITHUB_TOKEN` sent as an HTTP header via `GIT_CONFIG_*`
+   (never in argv, URLs or the sandbox); an existing open PR for the branch is reused. A local forge (file://
+   remotes) exists for development and tests.
+4. **Review** (`mantis.ts`): `local` mode keeps a mirror clone MANTIS reads by path and opens a MANTIS local pull
+   request (re-reviews pick up the new head); `github` mode reviews the real PR. GRYFYN waits for the review.
+5. **Decide**: a finding blocks if it is open, ≥ `GRYFYN_REVIEW_BLOCKING_SEVERITY` (default high) and not rejected
+   by MANTIS's validation. Blocking findings → status `fixing` and a message to the agent (author `mantis`); its next
+   `finish` starts the next round. No blocking findings → PR marked ready, unless the change touches protected paths.
+   Out of rounds, a failed review, or findings from a mock review (unless `GRYFYN_REVIEW_FIX_MOCK=1`) → `needs_human`,
+   PR stays a draft. The PR body always carries MANTIS's mock label when the review was a mock.
+
+The delivery row (`deliveries`) records every step; the reconciler resumes deliveries a crash interrupted.
+
 ## Hosting on NAV
 
 GRYFYN deploys as a NAV blueprint ([`nav.yaml`](../nav.yaml)): a `docker`-runtime web service built from the
@@ -99,7 +121,7 @@ NAV's `PORT`, health-checks on `/api/v1/health`, and creates agent workspaces as
 |---|---|---|
 | 1 | Session foundation on NAV: lifecycle, isolation, repo transfer, exec, terminal WS, SSE events, pause/resume, deadlines, crash recovery | **Done; 9 e2e tests pass against live NAV** |
 | 2 | GRYFYN agent engine: Claude tool-use loop, tools (shell, file read/write/edit, search, plan, ask human, finish), plan tracking, context compaction, turn/token limits, approvals, human messages mid-run, takeover, crash-safe resume; GRYFYN deployable on NAV (`nav.yaml`) | **Done; 7 e2e tests pass against live NAV (scripted model)** |
-| 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | |
+| 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | **Delivery + review loop done; 5 e2e tests pass against live NAV and MANTIS.** Browser checks next. |
 | 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions | |
 | 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | |
 

@@ -14,9 +14,9 @@ export const MAX_REPO_TAR_BYTES = 1024 * 1024 * 1024;
 
 export const SANDBOX_REPO_DIR = '/workspace/repo';
 
-interface RunResult { code: number | null; stdout: Buffer; stderr: string }
+export interface RunResult { code: number | null; stdout: Buffer; stderr: string }
 
-function run(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; maxBytes?: number; timeoutMs?: number } = {}): Promise<RunResult> {
+export function run(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; maxBytes?: number; timeoutMs?: number } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'] });
     const out: Buffer[] = []; let outLen = 0; let err = '';
@@ -49,16 +49,24 @@ export function assertRepoUrl(url: string, allowLocal: boolean): void {
   throw new Error(allowLocal ? 'repoUrl must be https:// or file://' : 'repoUrl must be https://');
 }
 
+/**
+ * Environment for host-side git. A token goes in an HTTP header through GIT_CONFIG_* (never argv or a URL), and
+ * hooks are disabled: GRYFYN never runs code from a repository on its trusted side.
+ */
+export function gitEnv(token?: string | null): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  const cfg: [string, string][] = [['core.hooksPath', '/dev/null']];
+  if (token) cfg.push(['http.extraHeader', `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`]);
+  env.GIT_CONFIG_COUNT = String(cfg.length);
+  cfg.forEach(([k, v], i) => { env[`GIT_CONFIG_KEY_${i}`] = k; env[`GIT_CONFIG_VALUE_${i}`] = v; });
+  return env;
+}
+
 export async function cloneToTemp(dataDir: string, opts: CloneOptions): Promise<{ dir: string; head: string; cleanup: () => Promise<void> }> {
   const base = await mkdtemp(path.join(path.resolve(dataDir), 'clone-'));
   const dir = path.join(base, 'repo');
   const cleanup = () => rm(base, { recursive: true, force: true });
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
-  if (opts.token) {
-    env.GIT_CONFIG_COUNT = '1';
-    env.GIT_CONFIG_KEY_0 = 'http.extraHeader';
-    env.GIT_CONFIG_VALUE_0 = `Authorization: Basic ${Buffer.from(`x-access-token:${opts.token}`).toString('base64')}`;
-  }
+  const env = gitEnv(opts.token);
   const args = ['clone', '--quiet', '--no-tags', '--depth', String(opts.depth ?? 50)];
   if (opts.ref) args.push('--branch', opts.ref);
   args.push('--', opts.url, dir);

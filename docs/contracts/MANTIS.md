@@ -1,4 +1,4 @@
-# Contract: GRYFYN → MANTIS (planned for stage 3)
+# Contract: GRYFYN → MANTIS (implemented in stage 3: `apps/api/src/delivery/mantis.ts`)
 
 Source of truth: MANTIS `docs/architecture.md` §3 and §7 and `crates/mantis-server`, inspected at MANTIS commit
 `bca9b31`. MANTIS is reused unchanged except for the one additive item marked below.
@@ -29,3 +29,14 @@ non-interactive credential. Proposal (additive, no behaviour change for existing
 ## Honesty rules GRYFYN inherits
 MANTIS labels mock-provider reviews and never reports a sandbox run as passed when Docker is unavailable.
 GRYFYN surfaces those labels verbatim and never counts a mock review as a validation pass.
+
+## As implemented (verified against MANTIS `bca9b31`, mock provider)
+- List endpoints (`GET /api/repos`, `GET /api/pulls`) return bare JSON arrays.
+- `POST /api/repos/:id/pulls/local` → the pull request with `review: {id}`; `POST /api/pulls/:id/reviews` re-reviews
+  (local pulls re-resolve the head branch first).
+- `GET /api/reviews/:id` → `status` (`queued|running|succeeded|failed|cancelled`), `providers`, `is_mock`,
+  `mock_label`, `merge_score`, `findings[]` with `severity` (`critical|high|medium|low|info`), `status`
+  (`open|resolved|dismissed|rejected`), `category`, `rule_id`, `location: {path, lines: {start, end}}`, `validation`.
+- Local mode needs GRYFYN's mirror directory inside `MANTIS_LOCAL_REPO_ROOTS` on the same filesystem.
+- **Open gap:** production auth. GRYFYN sends `Authorization: Bearer <GRYFYN_MANTIS_TOKEN>`, which MANTIS does not
+  accept yet; only the dev login works today. The additive service-token change above is still required in MANTIS.

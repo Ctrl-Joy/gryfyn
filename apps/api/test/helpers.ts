@@ -21,6 +21,8 @@ export function testConfig(overrides: Record<string, string> = {}): Config {
     GRYFYN_SESSION_MAX_SECONDS: '1800',
     GRYFYN_RECONCILE_INTERVAL_MS: '3600000',
     ANTHROPIC_API_KEY: '',
+    GRYFYN_AUTO_DELIVER: '0',
+    GRYFYN_MANTIS_URL: '',
     ...overrides,
   });
 }

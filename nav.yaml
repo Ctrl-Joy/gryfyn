@@ -34,3 +34,13 @@ services:
         sync: false
       - key: GRYFYN_SANDBOX_IMAGE
         value: node:22-bookworm
+      # Delivery: a GitHub token with contents + pull-requests write on the repositories GRYFYN works on.
+      - key: GRYFYN_GITHUB_TOKEN
+        sync: false
+      # Review: your MANTIS (e.g. also deployed on NAV) and a MANTIS service token. Unset: PRs stay unreviewed drafts.
+      - key: GRYFYN_MANTIS_URL
+        sync: false
+      - key: GRYFYN_MANTIS_TOKEN
+        sync: false
+      - key: GRYFYN_MANTIS_MODE
+        value: github

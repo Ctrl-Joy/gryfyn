@@ -3,9 +3,9 @@
 An autonomous cloud software engineer. Give GRYFYN a task and a repository; it works in its own isolated cloud
 workspace on **NAV**, writes and tests the change, has it reviewed by **MANTIS**, and delivers a pull request.
 
-> Status: **stage 2 of 5** — the session foundation and the agent engine are implemented and tested end to end
-> against a live NAV. PR delivery with MANTIS review (stage 3), automations (stage 4) and the web UI (stage 5) are
-> next. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> Status: **stage 3 of 5, in progress** — sessions, the agent engine, and delivery with the MANTIS review loop are
+> implemented and tested end to end against a live NAV and a live MANTIS. Browser checks (the rest of stage 3),
+> automations (stage 4) and the web UI (stage 5) are next. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 GRYFYN is hosted on NAV too: [`nav.yaml`](nav.yaml) deploys the API and its Postgres as a NAV blueprint. No other
 hosting provider is involved.
@@ -22,6 +22,12 @@ hosting provider is involved.
   conversation and every tool call are stored in Postgres, so a run resumes after a restart without repeating a
   command. Human messages arrive at the next turn; takeover hands the workspace to a human; risky shell commands
   (push, publish, deploy tools, docker, remote DB clients, data uploads) wait for approval; turn and token limits.
+
+- **Delivery**: when the agent finishes, GRYFYN exports its commits from the sandbox as a git bundle, verifies them
+  on its own side (no hooks, no checkout), pushes branch `gryfyn/<session>` and opens a **draft** pull request.
+  MANTIS reviews it; blocking findings go back to the agent as a message, it fixes and finishes, and GRYFYN
+  re-reviews (up to 3 rounds). The PR is marked ready only when no blocking finding remains and the change does not
+  touch protected paths (CI workflows); otherwise it stays a draft with the reason.
 
 ### Without an Anthropic API key
 GRYFYN runs standalone without a key: sessions, NAV workspaces, exec, the terminal, events, pause/resume and the
@@ -70,6 +76,8 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 | POST | `/api/v1/sessions/:id/takeover` | agent stops at the next boundary and hands the workspace to you |
 | POST | `/api/v1/sessions/:id/agent/stop` | end the agent's run; the session stays up |
 | POST | `/api/v1/sessions/:id/approvals/:approvalId` | `{decision: approve\|deny, note?, by?}` |
+| GET | `/api/v1/sessions/:id/delivery` | `{delivery}`: status, round, branch, head, pull request, latest MANTIS review |
+| POST | `/api/v1/sessions/:id/deliver` | deliver now (e.g. after you committed in the terminal) → 202 |
 
 ## Deploy on NAV
 1. In NAV, create an API key (Account → API keys) with the developer role in the workspace GRYFYN should use for
@@ -77,13 +85,19 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 2. Create a blueprint from this repository: Dashboard → Blueprints, or
    `POST /api/v1/workspaces/:ws/blueprints {"name":"gryfyn","repoUrl":"https://github.com/Ctrl-Joy/gryfyn","branch":"main"}`.
    It creates the `gryfyn-db` Postgres and the `gryfyn` web service (built from the [Dockerfile](Dockerfile)).
-3. Set the unsynced variables on the `gryfyn` service: `NAV_URL`, `NAV_TOKEN`, `NAV_WORKSPACE_ID` and, for the agent,
-   `ANTHROPIC_API_KEY`. `GRYFYN_API_TOKEN` is generated; read it from the service's environment.
+3. Set the unsynced variables on the `gryfyn` service: `NAV_URL`, `NAV_TOKEN`, `NAV_WORKSPACE_ID`; for the agent,
+   `ANTHROPIC_API_KEY`; for delivery, `GRYFYN_GITHUB_TOKEN`; for review, `GRYFYN_MANTIS_URL` and
+   `GRYFYN_MANTIS_TOKEN`. `GRYFYN_API_TOKEN` is generated; read it from the service's environment.
+
+> MANTIS currently authenticates API clients only with a browser session (or its dev login), so a deployed GRYFYN
+> cannot call a production MANTIS until MANTIS gains service tokens (see [the MANTIS contract](docs/contracts/MANTIS.md)).
+> Until then, deployed GRYFYN delivers draft PRs marked "not reviewed".
 
 ## Tests
 End-to-end tests run against real NAV sandboxes and real Postgres. The only stand-in is the model in the stage 2
 suite: a scripted client that returns fixed tool calls, so the engine's mechanics are tested deterministically and
-without API cost. Tests are skipped unless the NAV and database variables are set.
+without API cost. Tests are skipped unless the NAV and database variables are set; the MANTIS review tests also need
+`GRYFYN_TEST_MANTIS_URL` (a MANTIS with `MANTIS_AUTH_MODE=dev` and `MANTIS_LOCAL_REPO_ROOTS=/tmp/gryfyn-review-mirror`).
 
 ```bash
 npm test

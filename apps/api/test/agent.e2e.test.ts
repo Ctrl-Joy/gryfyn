@@ -2,60 +2,17 @@
 // stand-in: a scripted ModelClient that returns fixed tool calls and asserts on what the engine sends it, so the
 // loop mechanics (tools, persistence, approvals, human messages, takeover, limits, crash recovery) are deterministic.
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
 import { after, afterEach, before, describe, test } from 'node:test';
 import type { AgentRun, Approval } from '../src/agent/engine.ts';
-import type { Message, MessageParam, ModelClient } from '../src/agent/model.ts';
+import type { MessageParam, ModelClient } from '../src/agent/model.ts';
 import type { App } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
 import type { SessionEvent } from '../src/sessions/events.ts';
 import type { Session } from '../src/sessions/service.ts';
+import { blockUntilAborted, lastUser, resultsOf, ScriptedModel, text, textsOf, toolUse, type Block } from './scripted-model.ts';
 import { api, makeFixtureRepo, resetDatabase, startApp, testConfig, waitFor, waitForStatus } from './helpers.ts';
 
 const enabled = !!(process.env.NAV_TOKEN && process.env.GRYFYN_DATABASE_URL);
-
-// ---- scripted model ------------------------------------------------------------------------------------------
-
-type Block = Record<string, unknown>;
-type Step = (messages: MessageParam[], signal: AbortSignal) => Block[] | Promise<Block[]>;
-
-const toolUse = (name: string, input: Record<string, unknown>): Block =>
-  ({ type: 'tool_use', id: 'toolu_' + randomBytes(8).toString('hex'), name, input });
-const text = (t: string): Block => ({ type: 'text', text: t, citations: null });
-
-function reply(content: Block[]): Message {
-  return {
-    id: 'msg_' + randomBytes(8).toString('hex'), type: 'message', role: 'assistant', model: 'scripted', content,
-    stop_reason: content.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn', stop_sequence: null,
-    usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
-    container: null, context_management: null,
-  } as unknown as Message;
-}
-
-/** Plays `steps` in order, one per model call. A failed assertion inside a step fails the run with its message. */
-class ScriptedModel implements ModelClient {
-  readonly model = 'scripted';
-  calls: MessageParam[][] = [];
-  #steps: Step[];
-  constructor(steps: Step[]) { this.#steps = steps; }
-  isTransient() { return false; }
-  async createMessage(messages: MessageParam[], signal: AbortSignal): Promise<Message> {
-    this.calls.push(structuredClone(messages));
-    const step = this.#steps.shift();
-    if (!step) throw new Error('scripted model: no more steps');
-    return reply(await step(messages, signal));
-  }
-}
-
-/** A step that never answers until its call is aborted (takeover, stop, shutdown). */
-const blockUntilAborted: Step = (_m, signal) => new Promise((_, reject) => {
-  signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-});
-
-const lastUser = (messages: MessageParam[]) => messages[messages.length - 1];
-const blocksOf = (m: MessageParam) => (Array.isArray(m.content) ? m.content : []) as unknown as Block[];
-const resultsOf = (m: MessageParam) => blocksOf(m).filter((b) => b.type === 'tool_result') as { tool_use_id: string; content: string; is_error?: boolean }[];
-const textsOf = (m: MessageParam) => blocksOf(m).filter((b) => b.type === 'text').map((b) => b.text as string);
 
 /** Checks the stored conversation is well formed: alternating roles, every tool_use answered in the next message. */
 async function assertConversation(app: App, sessionId: string): Promise<MessageParam[]> {
