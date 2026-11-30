@@ -181,6 +181,23 @@ describe('stage 1: sessions on NAV', { skip: !enabled && 'set NAV_* and GRYFYN_D
     assert.ok(sb instanceof NavError ? sb.status === 404 : sb.status !== 'running');
   });
 
+  test('stopping a session while NAV is still creating its workspace leaves no sandbox behind', async () => {
+    const liveSandboxes = async (name: string) => {
+      const res = await fetch(`${cfg.NAV_URL}/api/v1/workspaces/${cfg.NAV_WORKSPACE_ID}/sandboxes?status=live`, { headers: { authorization: `Bearer ${cfg.NAV_TOKEN}` } });
+      return ((await res.json()) as { items: { name: string }[] }).items.filter((x) => x.name === name).length;
+    };
+    for (let i = 0; i < 6; i++) {
+      const r = await api<Session>(base, 'POST', '/api/v1/sessions', { prompt: `stop early ${i}`, repoUrl: fixture.url });
+      created.push(r.body.id);
+      // Stop at once (while provisioning), or once NAV has been asked for the sandbox.
+      if (i > 0) await new Promise((res) => setTimeout(res, i * 250));
+      await app.sessions.stop(r.body.id, 'stopped early').catch(() => {});
+      await app.sessions.settle();
+      assert.equal((await app.sessions.get(r.body.id)).status, 'stopped');
+      assert.equal(await liveSandboxes(`gryfyn-${r.body.id}`), 0, `sandbox of ${r.body.id} leaked`);
+    }
+  });
+
   test('terminal WebSocket streams a shell from the workspace (one-time ticket)', async () => {
     const s = await newReadySession('terminal');
     const t = await api<{ ticket: string }>(base, 'POST', `/api/v1/sessions/${s.id}/terminal-ticket`);

@@ -44,3 +44,12 @@ services:
         sync: false
       - key: GRYFYN_MANTIS_MODE
         value: github
+      # Automations: the GitHub webhook secret (POST /api/v1/hooks/github) and the Sentry integration's client
+      # secret (POST /api/v1/hooks/sentry). Unset: that hook endpoint is off.
+      - key: GRYFYN_GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: GRYFYN_SENTRY_CLIENT_SECRET
+        sync: false
+      # Notifications: {"ops": {"type": "slack", "url": "<incoming webhook URL>"}}; the URLs are secrets.
+      - key: GRYFYN_NOTIFY_CHANNELS
+        sync: false

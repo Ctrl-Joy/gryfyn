@@ -89,6 +89,33 @@ const schema = z.object({
     ctx.addIssue({ code: 'custom', message: 'must be a JSON array of path prefixes' });
     return z.NEVER;
   }),
+
+  // ---- automations and notifications (stage 4) ----
+  /** Secret of the GitHub webhook pointed at POST /api/v1/hooks/github (X-Hub-Signature-256). Unset: endpoint off. */
+  GRYFYN_GITHUB_WEBHOOK_SECRET: z.string().optional().transform((v) => v || undefined),
+  /** Client secret of the Sentry integration pointed at POST /api/v1/hooks/sentry. Unset: endpoint off. */
+  GRYFYN_SENTRY_CLIENT_SECRET: z.string().optional().transform((v) => v || undefined),
+  /** Pause an automation's session once its pull request is ready (frees the sandbox; the snapshot keeps it). */
+  GRYFYN_AUTOMATION_PAUSE_DONE: z.enum(['0', '1']).default('1').transform((v) => v === '1'),
+  /** Notification channels: JSON {"name": {"type": "slack"|"discord", "url": "<incoming webhook URL>"}}. Secrets. */
+  GRYFYN_NOTIFY_CHANNELS: z.string().default('{}').transform((s, ctx) => {
+    const channel = z.object({ type: z.enum(['slack', 'discord']), url: z.string().url().refine((u) => /^https?:/.test(u), 'must be http(s)') }).strict();
+    try {
+      const v = z.record(z.string().regex(/^[\w.-]{1,40}$/), channel).safeParse(JSON.parse(s));
+      if (v.success) return v.data;
+      ctx.addIssue({ code: 'custom', message: v.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
+    } catch { ctx.addIssue({ code: 'custom', message: 'must be a JSON object' }); }
+    return z.NEVER;
+  }),
+  /** Channels every session notifies (JSON array of names); automations add their own. */
+  GRYFYN_NOTIFY_DEFAULT: z.string().default('[]').transform((s, ctx) => {
+    try { const v = JSON.parse(s); if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v as string[]; } catch { /* below */ }
+    ctx.addIssue({ code: 'custom', message: 'must be a JSON array of channel names' });
+    return z.NEVER;
+  }),
+}).superRefine((c, ctx) => {
+  const missing = c.GRYFYN_NOTIFY_DEFAULT.filter((n) => !(n in c.GRYFYN_NOTIFY_CHANNELS));
+  if (missing.length) ctx.addIssue({ code: 'custom', path: ['GRYFYN_NOTIFY_DEFAULT'], message: `unknown channel(s): ${missing.join(', ')}` });
 });
 
 export type Config = z.infer<typeof schema>;

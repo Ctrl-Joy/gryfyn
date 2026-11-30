@@ -5,6 +5,8 @@ import { ZodError } from 'zod';
 import { AgentEngine, browserEnabled } from './agent/engine.ts';
 import { AnthropicModel, type ModelClient } from './agent/model.ts';
 import { registerAgentRoutes } from './agent/routes.ts';
+import { HOOKS_PREFIX, registerAutomationRoutes } from './automations/routes.ts';
+import { AutomationService } from './automations/service.ts';
 import type { Config } from './config.ts';
 import type { Forge } from './delivery/forge.ts';
 import { MantisClient } from './delivery/mantis.ts';
@@ -12,6 +14,7 @@ import { registerDeliveryRoutes } from './delivery/routes.ts';
 import { DeliveryService } from './delivery/service.ts';
 import { createDb, migrate, type Db } from './db.ts';
 import { NavClient, NavError } from './nav/client.ts';
+import { NotifyService } from './notify/service.ts';
 import { EventBus } from './sessions/events.ts';
 import { registerSessionRoutes } from './sessions/routes.ts';
 import { SessionError, SessionService } from './sessions/service.ts';
@@ -24,6 +27,8 @@ export interface App {
   nav: NavClient;
   engine: AgentEngine;
   delivery: DeliveryService;
+  automations: AutomationService;
+  notify: NotifyService;
   close(): Promise<void>;
 }
 
@@ -39,6 +44,8 @@ export interface BuildOptions {
   engine?: { leaseMs?: number; retryDelaysMs?: number[]; instanceId?: string };
   /** Overrides the forge per session (tests). */
   forgeFor?: (s: import('./sessions/service.ts').Session) => Forge | null;
+  /** Overrides fetch for notifications (tests). */
+  notifyFetch?: typeof fetch;
 }
 
 export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<App> {
@@ -58,12 +65,19 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
     : null;
   const delivery = new DeliveryService({ db, nav, sessions, engine, cfg, mantis, allowLocalRepos: opts.allowLocalRepos ?? false, forgeFor: opts.forgeFor });
   engine.setHooks({ onRunEnded: (run) => delivery.onRunEnded(run) });
+  const automations = new AutomationService({ db, cfg, sessions, engine, delivery });
+  const notify = new NotifyService({ db, cfg, fetch: opts.notifyFetch });
+  await notify.init();
+  // Every new session event may be worth a notification; ticks coalesce.
+  bus.on('event', () => notify.kick());
 
   const server = Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 });
   const expected = digest(cfg.GRYFYN_API_TOKEN);
 
   server.addHook('onRequest', async (req, reply) => {
     if (req.url === '/api/v1/health') return;
+    // Inbound hooks authenticate with the sender's signature or the automation's secret instead.
+    if (req.url.startsWith(HOOKS_PREFIX)) return;
     // The terminal WebSocket authenticates with a one-time ticket in the upgrade handler instead.
     const h = req.headers.authorization ?? '';
     const token = h.startsWith('Bearer ') ? h.slice(7) : '';
@@ -94,17 +108,18 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
   registerSessionRoutes(server, { db, sessions, bus, nav });
   registerAgentRoutes(server, { engine });
   registerDeliveryRoutes(server, { delivery });
+  registerAutomationRoutes(server, { automations, cfg });
 
   let timer: NodeJS.Timeout | undefined;
   if (opts.reconcile ?? true) {
-    const tick = async () => { await sessions.reconcile(); await engine.reconcile(); await delivery.reconcile(); };
+    const tick = async () => { await sessions.reconcile(); await engine.reconcile(); await delivery.reconcile(); await automations.tick(); await notify.tick(); };
     await tick();
     timer = setInterval(() => { tick().catch((e) => server.log.error(e)); }, cfg.GRYFYN_RECONCILE_INTERVAL_MS);
     timer.unref();
   }
 
   return {
-    server, db, sessions, bus, nav, engine, delivery,
+    server, db, sessions, bus, nav, engine, delivery, automations, notify,
     async close() {
       clearInterval(timer);
       // In-flight model calls are abandoned; their runs keep their lease state and resume in the next process.
@@ -112,6 +127,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
       await server.close();
       await engine.settle();
       await delivery.settle();
+      await automations.settle();
+      await notify.settle();
       await sessions.settle();
       await bus.stop();
       await db.end();

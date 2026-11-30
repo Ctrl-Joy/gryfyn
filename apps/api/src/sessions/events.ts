@@ -68,7 +68,7 @@ export class EventBus extends EventEmitter {
     const client = new pg.Client({ connectionString: this.#url });
     client.on('notification', (n) => {
       const sessionId = n.payload?.split(':')[0];
-      if (sessionId) this.emit(`session:${sessionId}`);
+      if (sessionId) { this.emit(`session:${sessionId}`); this.emit('event', sessionId); }
     });
     client.on('error', () => { /* reconnect below */ });
     client.on('end', () => { if (!this.#closed) setTimeout(() => this.start().catch(() => {}), 1000); });

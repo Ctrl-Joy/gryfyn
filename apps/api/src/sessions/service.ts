@@ -174,6 +174,7 @@ export class SessionService {
     let s = await this.get(id);
     if (s.status === 'pending') s = await this.#transition(id, ['pending'], 'provisioning');
     else if (s.status !== 'provisioning') return;
+    let created: string | null = null;
     try {
       if (s.sandboxId) await this.#nav.deleteSandbox(s.sandboxId);
       const sb = await this.#nav.createSandbox({
@@ -184,7 +185,8 @@ export class SessionService {
         ttlSeconds: this.#ttlFor(s.deadlineAt),
         env: { GRYFYN_SESSION_ID: id, GIT_TERMINAL_PROMPT: '0' },
       });
-      await this.#db.query('UPDATE sessions SET sandbox_id = $2, updated_at = now() WHERE id = $1', [id, sb.id]);
+      created = sb.id;
+      if (!(await this.#claimSandbox(id, 'provisioning', sb.id))) return;
       await appendEvent(this.#db, id, 'workspace.created', {
         sandboxId: sb.id, image: sb.image, plan: sb.plan, networkAccess: sb.networkAccess, driver: sb.driver,
         isolated: sb.isolated, egressFiltered: sb.egressFiltered, expiresAt: sb.expiresAt,
@@ -204,14 +206,34 @@ export class SessionService {
       await this.#transition(id, ['provisioning'], 'ready', { started_at: new Date() });
       this.#hooks.onReady?.(id);
     } catch (err) {
+      if (created && await this.#endedMeanwhile(id, created)) return;
       await this.#fail(id, `provisioning failed: ${(err as Error).message}`);
       throw err;
     }
   }
 
+  /**
+   * Records a sandbox only while the session is still in `status`. A stop or failure while NAV was creating it saw
+   * no sandbox to delete, so the creating attempt deletes it instead.
+   */
+  async #claimSandbox(id: string, status: SessionStatus, sandboxId: string): Promise<boolean> {
+    const { rowCount } = await this.#db.query('UPDATE sessions SET sandbox_id = $2, updated_at = now() WHERE id = $1 AND status = $3', [id, sandboxId, status]);
+    if (!rowCount) await this.#nav.deleteSandbox(sandboxId).catch(() => {});
+    return !!rowCount;
+  }
+
+  /** The session was stopped (or is stopping) while this attempt worked: make sure the sandbox it created is gone. */
+  async #endedMeanwhile(id: string, sandboxId: string): Promise<boolean> {
+    const now = await this.get(id).catch(() => null);
+    if (now && !TERMINAL.includes(now.status) && now.status !== 'stopping') return false;
+    await this.#nav.deleteSandbox(sandboxId).catch(() => {});
+    return true;
+  }
+
   async #fail(id: string, reason: string): Promise<void> {
     const s = await this.get(id).catch(() => null);
-    if (!s || TERMINAL.includes(s.status)) return;
+    // A stop in progress owns the outcome (its own sandbox delete is often what made the work fail).
+    if (!s || TERMINAL.includes(s.status) || s.status === 'stopping') return;
     this.#hooks.onStopping?.(id);
     if (s.sandboxId) await this.#nav.deleteSandbox(s.sandboxId).catch(() => {});
     await this.#transition(id, ACTIVE.concat(['stopping', 'paused']), 'failed', {}, reason.slice(0, 2000)).catch(() => {});
@@ -294,6 +316,7 @@ export class SessionService {
 
   async #finishResume(id: string): Promise<void> {
     const s = await this.get(id);
+    let created: string | null = null;
     try {
       if (s.sandboxId) await this.#nav.deleteSandbox(s.sandboxId);
       const sb = await this.#nav.createSandbox({
@@ -301,11 +324,13 @@ export class SessionService {
         networkAccess: this.#cfg.GRYFYN_SANDBOX_NETWORK, ttlSeconds: this.#ttlFor(s.deadlineAt),
         env: { GRYFYN_SESSION_ID: id, GIT_TERMINAL_PROMPT: '0' },
       });
-      await this.#db.query('UPDATE sessions SET sandbox_id = $2, updated_at = now() WHERE id = $1', [id, sb.id]);
+      created = sb.id;
+      if (!(await this.#claimSandbox(id, 'resuming', sb.id))) return;
       await appendEvent(this.#db, id, 'workspace.created', { sandboxId: sb.id, fromSnapshotId: s.snapshotId, expiresAt: sb.expiresAt });
       await this.#transition(id, ['resuming'], 'ready');
       this.#hooks.onReady?.(id);
     } catch (err) {
+      if (created && await this.#endedMeanwhile(id, created)) return;
       await this.#fail(id, `resume failed: ${(err as Error).message}`);
     }
   }

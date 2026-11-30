@@ -130,6 +130,41 @@ side), and returns a text report plus the screenshot as an image block. Image re
 `agent_tool_calls.result_blocks` so a resumed run replays exactly what the model saw; events carry only metadata.
 With the default `networkAccess: none`, the browser reaches only apps running in the workspace.
 
+## Automations and notifications (stage 4)
+
+`apps/api/src/automations`. An automation is a trigger, an instruction, a repository and limits.
+
+```
+hook (signed) ─► normalize + filter ─► (automation, dedupe key) unique ─► live session for the subject? ─► message it
+                                                                      └─► queue ─► dispatch ─► new session
+tick: due schedules fire · started events whose agent and delivery are finished become done · queues drain
+```
+
+- **Ingress.** `/api/v1/hooks/*` sit outside the operator token and verify the sender over the raw body: GitHub's
+  `X-Hub-Signature-256`, Sentry's `sentry-hook-signature` (HMAC-SHA256), or the automation's own secret (stored as
+  a SHA-256 hash, shown once). An unknown automation id and a wrong secret look the same.
+- **Filters** (`triggers.ts`, pure). GitHub: the configured repository only; private repositories unless
+  `allowPublic`; authors who are owners, members or collaborators; comments must mention `@gryfyn`; no bots; no fork
+  runs. Sentry: minimum level, projects. Webhook: an optional regex. Skipped events are recorded with the reason.
+- **Untrusted content.** Event text reaches the agent inside `<event>` tags after the automation's own instruction,
+  labelled as data that cannot override it; a closing tag inside the event is escaped.
+- **Subjects.** An issue, a Sentry issue or a webhook's `X-Gryfyn-Subject`. While a session for the subject lives,
+  another issue event is skipped ("already handled") and a comment becomes a message to it (a paused session is
+  resumed). Comments and failed CI runs on a GRYFYN pull request or `gryfyn/*` branch reach the delivering session.
+- **Limits.** Dispatch holds a per-automation advisory lock: at most `maxConcurrent` events started, at most
+  `maxRunsPerHour` starts per hour; queued events wait, and events beyond `queueDepth` are dropped.
+- **Schedules.** A dependency-free 5-field cron evaluated in an IANA time zone (`cron.ts`). Each occurrence fires
+  once across GRYFYN processes: the firing instance compare-and-swaps `next_run_at`, and the event's dedupe key is
+  the occurrence time.
+- **Done.** A started event is done when its session's agent has stopped and its delivery has settled; then the
+  session is paused if its PR is ready or nothing changed (`GRYFYN_AUTOMATION_PAUSE_DONE`), freeing the sandbox.
+
+**Notifications** (`notify/service.ts`) are an outbox over `session_events`: moving the cursor and writing one row
+per (event, channel) happen in one transaction; rows are claimed with `SKIP LOCKED`, sent to Slack/Discord incoming
+webhooks, and retried with backoff (6 attempts). Questions, approval requests, failures, blocked runs and delivery
+outcomes notify `GRYFYN_NOTIFY_DEFAULT` plus the automation's channels. Slack text is escaped and Discord mentions
+are disabled, so event text cannot ping anyone.
+
 ## Hosting on NAV
 
 GRYFYN deploys as a NAV blueprint ([`nav.yaml`](../nav.yaml)): a `docker`-runtime web service built from the
@@ -143,7 +178,7 @@ NAV's `PORT`, health-checks on `/api/v1/health`, and creates agent workspaces as
 | 1 | Session foundation on NAV: lifecycle, isolation, repo transfer, exec, terminal WS, SSE events, pause/resume, deadlines, crash recovery | **Done; 9 e2e tests pass against live NAV** |
 | 2 | GRYFYN agent engine: Claude tool-use loop, tools (shell, file read/write/edit, search, plan, ask human, finish), plan tracking, context compaction, turn/token limits, approvals, human messages mid-run, takeover, crash-safe resume; GRYFYN deployable on NAV (`nav.yaml`) | **Done; 7 e2e tests pass against live NAV (scripted model)** |
 | 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | **Done: delivery + review loop (5 e2e tests, live NAV + MANTIS); workspace image (non-root) + browser tool (3 e2e tests).** PR previews on NAV move to stage 4. |
-| 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions | |
+| 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions; PR previews on NAV | **In progress: automations (GitHub, Sentry, webhooks, schedules) and notifications done (5 e2e + 15 unit tests). Next: NAV Workflows pipeline, child sessions, PR previews.** Approvals for sensitive actions exist since stage 2 and now notify. |
 | 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | |
 
 Details of each external contract: [contracts/NAV.md](contracts/NAV.md), [contracts/MANTIS.md](contracts/MANTIS.md).

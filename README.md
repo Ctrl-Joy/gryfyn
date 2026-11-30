@@ -3,9 +3,10 @@
 An autonomous cloud software engineer. Give GRYFYN a task and a repository; it works in its own isolated cloud
 workspace on **NAV**, writes and tests the change, has it reviewed by **MANTIS**, and delivers a pull request.
 
-> Status: **stage 3 of 5, done** — sessions, the agent engine, delivery with the MANTIS review loop, and browser
-> checks in a non-root workspace image are implemented and tested end to end against a live NAV and a live MANTIS.
-> Automations (stage 4) and the web UI (stage 5) are next. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> Status: **stage 4 of 5, in progress** — sessions, the agent engine, delivery with the MANTIS review loop, browser
+> checks, and now automations (GitHub, Sentry, webhooks, schedules) with Slack/Discord notifications are implemented
+> and tested end to end against a live NAV. Next in stage 4: the error-to-PR pipeline on NAV Workflows, child
+> sessions and PR previews; then the web UI (stage 5). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 GRYFYN is hosted on NAV too: [`nav.yaml`](nav.yaml) deploys the API and its Postgres as a NAV blueprint. No other
 hosting provider is involved.
@@ -34,6 +35,16 @@ hosting provider is involved.
   drives it in headless Chromium, seeing the HTTP status, visible text, console and page errors, failed requests and
   a screenshot (sent to the model as an image). Screenshots stay in the workspace and download through
   `GET /sessions/:id/files`. The workspace image runs the agent as an unprivileged user (uid 10001), not root.
+
+- **Automations**: triggers that start sessions on their own. **GitHub** (signed webhook): issues opened or labeled,
+  comments mentioning `@gryfyn`, failed workflow runs. **Sentry** (signed integration webhook): error alerts, with
+  the in-app stack trace. **Generic webhooks** (a per-automation secret). **Schedules** (cron in any time zone, or a
+  single run). Redeliveries are deduplicated; a later event about the same issue goes to the session already working
+  on it as a message (a comment or CI failure on a GRYFYN pull request reaches the session that opened it); each
+  automation has a concurrency cap, an hourly cap and a bounded queue. Event content reaches the agent only as
+  fenced, untrusted data, and GitHub triggers ignore public repositories and non-collaborators unless told otherwise.
+- **Notifications** to Slack and Discord: questions, approval requests, failures and delivery outcomes, from an
+  outbox that survives restarts and never sends twice.
 
 ### Without an Anthropic API key
 GRYFYN runs standalone without a key: sessions, NAV workspaces, exec, the terminal, events, pause/resume and the
@@ -85,6 +96,15 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 | GET | `/api/v1/sessions/:id/delivery` | `{delivery}`: status, round, branch, head, pull request, latest MANTIS review |
 | POST | `/api/v1/sessions/:id/deliver` | deliver now (e.g. after you committed in the terminal) → 202 |
 | GET | `/api/v1/sessions/:id/files?path=` | download a file from `/workspace` (screenshots, logs), served as data |
+| GET · POST | `/api/v1/automations` | list · create `{name, trigger, prompt, repoUrl?, repoRef?, notify?, maxConcurrent?, maxRunsPerHour?, queueDepth?}` → `{automation, secret}` (a webhook's secret is shown once) |
+| GET · PATCH · DELETE | `/api/v1/automations/:id` | |
+| GET | `/api/v1/automations/:id/events` | what happened to each event: queued, started, messaged, done, skipped (and why), dropped, failed |
+| POST | `/api/v1/automations/:id/run` · `/rotate-secret` | run now (limits still apply) · new webhook secret |
+| POST | `/api/v1/hooks/github` · `/hooks/sentry` · `/hooks/automations/:id` | inbound hooks; signed (`X-Hub-Signature-256`, `sentry-hook-signature`) or `Authorization: Bearer <secret>`, no API token |
+
+Trigger examples: `{"type":"github","repo":"acme/app","events":["issues.opened","issue_comment.created","workflow_run.failed"],"labels":["gryfyn"]}`,
+`{"type":"sentry","projects":["web"],"minLevel":"error"}`, `{"type":"webhook","filter":"\"status\":\\s*\"failed\""}`,
+`{"type":"schedule","cron":"30 2 * * 1-5","timezone":"Europe/Berlin"}`.
 
 ## Deploy on NAV
 1. In NAV, create an API key (Account → API keys) with the developer role in the workspace GRYFYN should use for
@@ -97,7 +117,8 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
    must be public: NAV pulls sandbox images anonymously.
 3. Set the unsynced variables on the `gryfyn` service: `NAV_URL`, `NAV_TOKEN`, `NAV_WORKSPACE_ID`; for the agent,
    `ANTHROPIC_API_KEY`; for delivery, `GRYFYN_GITHUB_TOKEN`; for review, `GRYFYN_MANTIS_URL` and
-   `GRYFYN_MANTIS_TOKEN`. `GRYFYN_API_TOKEN` is generated; read it from the service's environment.
+   `GRYFYN_MANTIS_TOKEN`; for automations, `GRYFYN_GITHUB_WEBHOOK_SECRET` and/or `GRYFYN_SENTRY_CLIENT_SECRET`, and
+   `GRYFYN_NOTIFY_CHANNELS` for notifications. `GRYFYN_API_TOKEN` is generated; read it from the service's environment.
 
 > MANTIS currently authenticates API clients only with a browser session (or its dev login), so a deployed GRYFYN
 > cannot call a production MANTIS until MANTIS gains service tokens (see [the MANTIS contract](docs/contracts/MANTIS.md)).
