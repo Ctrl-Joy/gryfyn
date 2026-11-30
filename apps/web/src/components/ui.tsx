@@ -74,3 +74,9 @@ export function ErrorNote({ error }: { error: unknown }) {
 }
 
 export const inputClass = 'w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-violet-500 focus:outline-none focus:ring-1 focus:ring-violet-500';
+
+const DOT: Record<string, string> = {
+  running: 'bg-violet-400 animate-pulse', ready: 'bg-emerald-400', pending: 'bg-sky-400', provisioning: 'bg-sky-400 animate-pulse',
+  resuming: 'bg-sky-400', pausing: 'bg-amber-400', paused: 'bg-amber-400/70', stopping: 'bg-slate-500', stopped: 'bg-slate-600', failed: 'bg-rose-500',
+};
+export const StatusDot = ({ status }: { status: string }) => <span className={cx('size-2 shrink-0 rounded-full', DOT[status] ?? 'bg-slate-600')} title={status} aria-label={status} />;

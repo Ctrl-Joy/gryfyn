@@ -98,11 +98,12 @@ describe('stage 5: web UI', { skip: !enabled && 'set NAV_* and GRYFYN_DATABASE_U
 
     // The agent's message, its shell call and its plan arrive live.
     await page.getByTestId('agent-message').getByText('Let me look at the repository first.').waitFor({ timeout: 300_000 });
-    const shell = page.locator('[data-testid=tool-entry][data-tool=shell]').first();
-    await shell.waitFor();
+    // Follow mode puts the agent's command and its output in the workspace's shell view.
+    await page.getByTestId('shell-view').getByText('cat README.md').waitFor();
+    await page.getByTestId('shell-view').getByText('# fixture').waitFor();
+    // The work is folded into a work log; expanded, it lists the step.
+    await page.getByTestId('work-log').first().locator('button').first().click();
     await page.locator('[data-testid=tool-entry][data-tool=shell][data-status=ok]').first().waitFor();
-    await shell.locator('button').first().click();
-    await shell.getByTestId('tool-output').getByText('# fixture').waitFor();
 
     // The question shows above the composer; answering it continues the run.
     await page.getByTestId('pending-question').getByText('Which greeting should I use?').waitFor();
@@ -124,7 +125,8 @@ describe('stage 5: web UI', { skip: !enabled && 'set NAV_* and GRYFYN_DATABASE_U
     assert.match(answers[1], /A human denied this command/);
 
     // Terminal: a real shell in the workspace.
-    await page.click('[data-testid=tab-terminal]');
+    await page.click('[data-testid=tab-shell]');
+    await page.click('[data-testid=open-terminal]');
     await page.locator('[data-testid=terminal][data-state=open]').waitFor({ timeout: 60_000 });
     const screen = () => page.locator('.xterm-rows').innerText() as Promise<string>;
     // Wait for the shell's prompt before typing.
@@ -156,9 +158,14 @@ describe('stage 5: web UI', { skip: !enabled && 'set NAV_* and GRYFYN_DATABASE_U
     await page.click('[data-testid=tab-browser]');
     await page.getByTestId('browser-view').getByText('has not used its browser').waitFor();
 
-    // The timeline recorded the human's actions too.
-    await page.click('[data-testid=tab-timeline]');
-    await page.getByTestId('timeline').getByText('user saved /workspace/repo/README.md').waitFor();
+    // Changes: the saved README shows up in the diff against the base commit.
+    await page.click('[data-testid=tab-changes]');
+    await page.locator('[data-testid=diff-file]').getByText('README.md').waitFor({ timeout: 30_000 });
+    await page.getByTestId('diff-view').getByText('+Edited in the GRYFYN UI.').waitFor();
+    await shot('session-changes');
+
+    // The conversation recorded the human's action too.
+    await page.getByTestId('timeline').getByText('You saved /workspace/repo/README.md').waitFor();
     await shot('session-timeline');
   });
 

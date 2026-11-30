@@ -105,6 +105,31 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sess
     // GRYFYN's own scratch space (staging, bundles, browser requests) is not part of the work.
     return { path: p, items: items.filter((e) => !(p === '/workspace' && e.name === '.gryfyn')).map((e) => ({ ...e, path: path.posix.join(p, e.name) })) };
   });
+  // The change so far: the repository against the commit the session started from (committed and uncommitted
+  // work, plus new files). Read-only, so it is not recorded as a command in the timeline.
+  app.get<{ Params: { id: string } }>('/api/v1/sessions/:id/diff', async (req) => {
+    const sandboxId = await liveSandbox(req.params.id);
+    const { rows: [ready] } = await db.query(
+      `SELECT payload->>'head' AS head FROM session_events WHERE session_id = $1 AND type = 'repo.ready' ORDER BY id DESC LIMIT 1`, [req.params.id]);
+    if (!ready?.head) return { base: null, files: [], patch: '', truncated: false };
+    const base = String(ready.head).replace(/[^0-9a-f]/g, '');
+    const script = [
+      'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null',
+      `cd /workspace/repo || exit 3`,
+      `git diff --no-color --name-status ${base}`,
+      'git ls-files --others --exclude-standard | sed "s/^/A\\t/"',
+      'echo "@@GRYFYN-PATCH@@"',
+      `git diff --no-color ${base}`,
+      'git ls-files --others --exclude-standard -z | head -c 200000 | xargs -0 -r -n1 git diff --no-color --no-index /dev/null 2>/dev/null',
+      'true',
+    ].join('\n');
+    const r = await nav.exec(sandboxId, script, { timeoutSeconds: 60 });
+    if (r.exitCode === 3) return { base, files: [], patch: '', truncated: false };
+    const [names, patch = ''] = r.stdout.split('@@GRYFYN-PATCH@@\n');
+    const files = names.split('\n').filter(Boolean).map((l) => { const [status, ...p] = l.split('\t'); return { status: status[0], path: p[p.length - 1] }; });
+    return { base, files, patch, truncated: !!r.stdoutTruncated };
+  });
+
   app.put<{ Params: { id: string } }>('/api/v1/sessions/:id/files', async (req) => {
     const q = z.object({ path: z.string().min(1).max(4096) }).parse(req.query);
     const body = z.object({ content: z.string().max(1024 * 1024) }).parse(req.body);

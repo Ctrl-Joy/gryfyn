@@ -62,7 +62,7 @@ function Dir({ sessionId, path, depth, open, onOpen }: { sessionId: string; path
   );
 }
 
-export function EditorView_({ sessionId, enabled }: { sessionId: string; enabled: boolean }) {
+export function EditorView_({ sessionId, enabled, openPath }: { sessionId: string; enabled: boolean; openPath?: string | null }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const lang = useRef(new Compartment());
@@ -117,6 +117,15 @@ export function EditorView_({ sessionId, enabled }: { sessionId: string; enabled
     } catch (err) { setError(err); } finally { setBusy(false); }
   }, [path, sessionId]);
   saveRef.current = () => { void save(); };
+
+  // Follow mode / a clicked step: open the file the agent is working on (never over unsaved edits).
+  const openRef = useRef(openFile);
+  openRef.current = openFile;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  useEffect(() => {
+    if (openPath && enabled && !dirtyRef.current) void openRef.current(openPath);
+  }, [openPath, enabled]);
 
   if (!enabled) return <p className="p-4 text-sm text-slate-400">Files are available while the workspace is running.</p>;
   return (
