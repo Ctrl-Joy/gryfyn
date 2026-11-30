@@ -361,7 +361,7 @@ body.menu-open .burger span:nth-child(3) { transform: translateY(-6.5px) rotate(
       <a class="appear appear--soft" href="#pricing" style="--d:0.52s">Pricing</a>
     </nav>
 
-    <a class="btn btn-solid header-cta appear appear--scale" href="/login" style="--d:0.34s">Start for Free</a>
+    <a class="btn btn-solid header-cta appear appear--scale" href="https://github.com/Ctrl-Joy/gryfyn#run-it" data-app-link style="--d:0.34s">Start for Free</a>
     <button class="burger appear appear--scale" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open menu" style="--d:0.34s">
       <span></span><span></span><span></span>
     </button>
@@ -379,7 +379,7 @@ body.menu-open .burger span:nth-child(3) { transform: translateY(-6.5px) rotate(
       </h1>
       <p class="lede appear appear--soft" style="--d:0.82s">GRYFYN plans, codes and tests in isolated NAV workspaces, then delivers pull requests reviewed by MANTIS.</p>
       <div class="hero-actions">
-        <a class="btn btn-solid appear appear--btn" href="/login" id="start" style="--d:0.96s">Start for Free</a>
+        <a class="btn btn-solid appear appear--btn" href="https://github.com/Ctrl-Joy/gryfyn#run-it" id="start" data-app-link style="--d:0.96s">Start for Free</a>
         <a class="btn btn-ghost appear appear--side" href="https://github.com/Ctrl-Joy/gryfyn" rel="noopener" style="--d:1.10s">See it in action</a>
       </div>
     </div>
@@ -430,6 +430,12 @@ body.menu-open .burger span:nth-child(3) { transform: translateY(-6.5px) rotate(
   var burger = document.querySelector('.burger');
   var nav = document.getElementById('site-nav');
   var items = Array.prototype.slice.call(document.querySelectorAll('.appear, .hero-photo'));
+
+  // Served by GRYFYN itself (at /landing/): "Start for Free" signs in. On its own (a static site) it keeps the
+  // setup guide link, so it never points at a sign-in page that is not there.
+  if (location.pathname.indexOf('/landing/') === 0) {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-app-link]'), function (a) { a.setAttribute('href', '/login'); });
+  }
 
   // Each element settles into its final state when its own entrance ends. (Not `once`: a child's animation, such
   // as the badge's star, bubbles its own animationend first and would use the listener up.)
