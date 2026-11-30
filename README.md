@@ -29,6 +29,12 @@ hosting provider is involved.
   re-reviews (up to 3 rounds). The PR is marked ready only when no blocking finding remains and the change does not
   touch protected paths (CI workflows); otherwise it stays a draft with the reason.
 
+- **Browser checks**: with the GRYFYN workspace image (`ghcr.io/ctrl-joy/gryfyn-workspace`, built from
+  [images/workspace](images/workspace) by CI), the agent gets a `browser` tool: it runs the app in its workspace and
+  drives it in headless Chromium, seeing the HTTP status, visible text, console and page errors, failed requests and
+  a screenshot (sent to the model as an image). Screenshots stay in the workspace and download through
+  `GET /sessions/:id/files`.
+
 ### Without an Anthropic API key
 GRYFYN runs standalone without a key: sessions, NAV workspaces, exec, the terminal, events, pause/resume and the
 human message inbox all work, and `GET /sessions/:id/agent` reports `available: false`. Only the autonomous agent
@@ -78,6 +84,7 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 | POST | `/api/v1/sessions/:id/approvals/:approvalId` | `{decision: approve\|deny, note?, by?}` |
 | GET | `/api/v1/sessions/:id/delivery` | `{delivery}`: status, round, branch, head, pull request, latest MANTIS review |
 | POST | `/api/v1/sessions/:id/deliver` | deliver now (e.g. after you committed in the terminal) → 202 |
+| GET | `/api/v1/sessions/:id/files?path=` | download a file from `/workspace` (screenshots, logs), served as data |
 
 ## Deploy on NAV
 1. In NAV, create an API key (Account → API keys) with the developer role in the workspace GRYFYN should use for
@@ -85,6 +92,9 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 2. Create a blueprint from this repository: Dashboard → Blueprints, or
    `POST /api/v1/workspaces/:ws/blueprints {"name":"gryfyn","repoUrl":"https://github.com/Ctrl-Joy/gryfyn","branch":"main"}`.
    It creates the `gryfyn-db` Postgres and the `gryfyn` web service (built from the [Dockerfile](Dockerfile)).
+   For browser checks, use the workspace image: allow it on NAV (`NAV_SANDBOX_IMAGES=ghcr.io/ctrl-joy/gryfyn-workspace`)
+   and set `GRYFYN_SANDBOX_IMAGE=ghcr.io/ctrl-joy/gryfyn-workspace:pw1.64.1` (published from `main`). The GHCR package
+   must be public: NAV pulls sandbox images anonymously.
 3. Set the unsynced variables on the `gryfyn` service: `NAV_URL`, `NAV_TOKEN`, `NAV_WORKSPACE_ID`; for the agent,
    `ANTHROPIC_API_KEY`; for delivery, `GRYFYN_GITHUB_TOKEN`; for review, `GRYFYN_MANTIS_URL` and
    `GRYFYN_MANTIS_TOKEN`. `GRYFYN_API_TOKEN` is generated; read it from the service's environment.
@@ -97,6 +107,7 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 End-to-end tests run against real NAV sandboxes and real Postgres. The only stand-in is the model in the stage 2
 suite: a scripted client that returns fixed tool calls, so the engine's mechanics are tested deterministically and
 without API cost. Tests are skipped unless the NAV and database variables are set; the MANTIS review tests also need
+`GRYFYN_TEST_WORKSPACE_IMAGE` for the browser tests, and
 `GRYFYN_TEST_MANTIS_URL` (a MANTIS with `MANTIS_AUTH_MODE=dev` and `MANTIS_LOCAL_REPO_ROOTS=/tmp/gryfyn-review-mirror`).
 
 ```bash

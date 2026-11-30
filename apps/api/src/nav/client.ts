@@ -114,6 +114,7 @@ export class NavClient {
   /** Opens NAV's exec stream (interactive shell when `command` is omitted). The caller owns the socket. */
   openExecStream(id: string): WebSocket {
     const wsUrl = this.#base.replace(/^http/, 'ws') + `/sandboxes/${id}/exec/stream`;
-    return new WebSocket(wsUrl, { headers: { authorization: `Bearer ${this.#token}` } });
+    // A NAV that accepts the TCP connection but never answers the upgrade must not leave a terminal hanging.
+    return new WebSocket(wsUrl, { headers: { authorization: `Bearer ${this.#token}` }, handshakeTimeout: 15_000 });
   }
 }

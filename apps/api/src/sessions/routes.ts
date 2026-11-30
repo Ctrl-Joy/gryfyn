@@ -135,6 +135,8 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sess
 
   // Terminal: ws://…/api/v1/sessions/:id/terminal?ticket=… ↔ NAV /sandboxes/:id/exec/stream (same frame format).
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  // Upgraded sockets are not closed by the HTTP server: end open terminals on shutdown.
+  app.addHook('onClose', async () => { for (const c of wss.clients) c.terminate(); });
   app.server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const url = new URL(req.url ?? '/', 'http://x');
     const m = url.pathname.match(/^\/api\/v1\/sessions\/([a-z0-9_]+)\/terminal$/);
