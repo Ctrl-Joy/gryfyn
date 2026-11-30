@@ -74,10 +74,47 @@ describe('stage 5: web UI', { skip: !enabled && 'set NAV_* and GRYFYN_DATABASE_U
     assert.equal(missing.status, 404);
     assert.equal((await missing.json()).error.code, 'not_found');
     assert.equal((await fetch(`${base}/../../etc/passwd`)).status, 200, 'traversal falls back to the app, never a file outside dist');
+    // The landing page: a folder page with its own policy (inline script by hash, the hero video's host only).
+    const bare = await fetch(`${base}/landing`, { redirect: 'manual' });
+    assert.equal(bare.status, 301);
+    assert.equal(bare.headers.get('location'), '/landing/');
+    const landing = await fetch(`${base}/landing/`);
+    const csp = landing.headers.get('content-security-policy') ?? '';
+    assert.match(csp, /script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/);
+    assert.doesNotMatch(csp, /script-src[^;]*unsafe-inline/);
+    assert.match(csp, /media-src 'self' https:\/\/d8j0ntlcm91z4\.cloudfront\.net/);
+    assert.match(await landing.text(), /<title>GRYFYN — Autonomous AI Software Engineer<\/title>/);
+    assert.equal((await fetch(`${base}/landing/inter.woff2`)).headers.get('content-type'), 'font/woff2');
   });
 
   test('sign in, start a session, follow it live, answer, deny an approval, see the delivery', async () => {
+    // A visitor who is not signed in lands on the public landing page; "Start for Free" leads to sign-in.
     await page.goto(base);
+    await page.waitForURL(/\/landing\/$/);
+    assert.equal(await page.title(), 'GRYFYN — Autonomous AI Software Engineer');
+    await page.locator('.hero h1').getByText('backlog, ship reviewed PRs.').waitFor();
+    await waitFor('entrance animations settle', async () => (await page.locator('.appear.is-in').count()) >= 15, 10_000);
+    assert.equal(await page.locator('.stat').count(), 3);
+    assert.equal(await page.locator('.hero-photo video').getAttribute('src'),
+      'https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260818_072341_50851634-bbc3-4c33-9acc-7647d4db44aa.mp4');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(0, 0, 0)');
+    assert.match(await page.evaluate(() => getComputedStyle(document.querySelector('.hero h1 em')!).fontFamily), /^"Instrument Serif"/);
+    assert.match(await page.evaluate(() => getComputedStyle(document.querySelector('.hero h1')!).fontFamily), /^Inter/);
+    assert.ok(await page.evaluate(() => document.fonts.check('500 48px Inter') && document.fonts.check('italic 400 48px "Instrument Serif"')), 'self-hosted fonts loaded');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1), true, 'one frame, no scroll on desktop');
+    await shot('landing');
+    // Phone: the burger opens the full-screen menu; Escape and a nav click close it.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('.burger');
+    assert.equal(await page.getAttribute('.burger', 'aria-expanded'), 'true');
+    await shot('landing-phone-menu');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.body.classList.contains('menu-open')), false);
+    await page.click('.burger');
+    await page.click('#site-nav a[href="#faqs"]');
+    assert.equal(await page.getAttribute('.burger', 'aria-label'), 'Open menu');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.click('.header-cta');
     await page.waitForURL(/\/login$/);
     await page.fill('[data-testid=token-input]', 'wrong-token-wrong-token-wrong');
     await page.click('[data-testid=sign-in]');

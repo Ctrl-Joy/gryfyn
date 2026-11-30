@@ -20,7 +20,7 @@ export function TerminalView({ sessionId, enabled }: { sessionId: string; enable
     if (!enabled || !host.current) return;
     const term = new XTerm({
       cursorBlink: true, fontFamily: 'ui-monospace, "JetBrains Mono", Menlo, monospace', fontSize: 13, scrollback: 5000,
-      theme: { background: '#020617', foreground: '#e2e8f0', cursor: '#a78bfa', selectionBackground: '#7c3aed55' },
+      theme: { background: '#000000', foreground: '#e8e8e8', cursor: '#ffffff', selectionBackground: '#ffffff40' },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -66,7 +66,7 @@ export function TerminalView({ sessionId, enabled }: { sessionId: string; enable
 
   if (!enabled) return <p className="p-4 text-sm text-slate-400">The terminal is available while the workspace is running.</p>;
   return (
-    <div className="flex h-full flex-col bg-[#020617]" data-testid="terminal" data-state={state}>
+    <div className="flex h-full flex-col bg-black" data-testid="terminal" data-state={state}>
       <div className="flex items-center gap-2 border-b border-slate-800 px-3 py-1.5 text-xs text-slate-400">
         <span className={state === 'open' ? 'text-emerald-400' : state === 'closed' ? 'text-rose-400' : 'text-sky-400'}>●</span>
         {state === 'open' ? 'Connected to /workspace' : state === 'connecting' ? 'Connecting…' : `Disconnected: ${why}`}

@@ -194,7 +194,7 @@ export function Conversation({ sessionId, prompt, events, agent, working, onSele
     <div className="h-full overflow-y-auto scroll-thin" onScroll={(e) => { const el = e.currentTarget; setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 120); }} data-testid="timeline">
       <div className="mx-auto max-w-3xl space-y-4 px-4 py-5">
         <div className="flex justify-end">
-          <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-violet-600/20 px-3.5 py-2 text-sm text-slate-100 ring-1 ring-violet-500/20">{prompt}</div>
+          <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-white/[0.07] px-3.5 py-2 text-sm text-slate-100 ring-1 ring-white/15">{prompt}</div>
         </div>
         {blocks.map((b) => {
           switch (b.kind) {

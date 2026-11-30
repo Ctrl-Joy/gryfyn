@@ -185,7 +185,7 @@ function Header({ session: s, agent, delivery, stream }: { session: Session; age
         <span className="hidden text-xs text-slate-400 md:inline" data-testid="delivery-status">{delivery.status.replace('_', ' ')}</span>
       )}
       {pr && (
-        <a href={pr} target="_blank" rel="noreferrer noopener" className="flex items-center gap-1.5 rounded-md bg-violet-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-violet-500">
+        <a href={pr} target="_blank" rel="noreferrer noopener" className="btn-solid flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium">
           <GitPullRequest className="size-3.5" aria-hidden />View PR
         </a>
       )}
@@ -291,7 +291,7 @@ function Composer({ session, agent }: { session: Session; agent: AgentState | un
             </button>
           )}
           <button type="submit" disabled={ended || !body.trim() || send.isPending} aria-label="Send" data-testid="send-message"
-            className="ml-auto grid size-8 place-items-center rounded-full bg-violet-600 text-white hover:bg-violet-500 disabled:bg-slate-700 disabled:text-slate-500">
+            className="btn-solid ml-auto grid size-8 place-items-center rounded-full">
             <ArrowUp className="size-4" />
           </button>
         </div>

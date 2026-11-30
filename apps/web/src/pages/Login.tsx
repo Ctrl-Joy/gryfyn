@@ -28,12 +28,12 @@ export function LoginPage() {
 
   return (
     <div className="grid h-full place-items-center p-6">
-      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-6 shadow-2xl">
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-xl border border-white/15 bg-white/[0.03] p-6 shadow-2xl backdrop-blur">
         <div className="flex items-center gap-3">
           <img src="/favicon.svg" alt="" className="size-9" />
           <div>
-            <h1 className="text-lg font-semibold text-white">GRYFYN</h1>
-            <p className="text-sm text-slate-400">Autonomous software engineer on NAV</p>
+            <h1 className="text-lg font-semibold tracking-[-0.03em] text-white">GRYFYN</h1>
+            <p className="text-sm text-slate-400">Your <em className="accent-serif text-[1.08em]">AI software engineer</em> on NAV</p>
           </div>
         </div>
         <label className="block space-y-1.5">
@@ -49,6 +49,7 @@ export function LoginPage() {
         </label>
         <ErrorNote error={error} />
         <Button type="submit" variant="primary" busy={busy} className="w-full" data-testid="sign-in">Sign in</Button>
+        <a href="/landing/" className="block text-center text-xs text-slate-500 hover:text-white">Back to gryfyn</a>
       </form>
     </div>
   );

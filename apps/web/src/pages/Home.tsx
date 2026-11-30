@@ -35,12 +35,12 @@ export function HomePage() {
 
   return (
     <div className="relative min-h-full overflow-hidden">
-      <div className="pointer-events-none absolute inset-x-0 -top-40 h-96 bg-[radial-gradient(ellipse_at_center,rgba(139,92,246,0.18),transparent_65%)]" aria-hidden />
+      <div className="pointer-events-none absolute inset-x-0 -top-40 h-96 bg-[radial-gradient(ellipse_at_center,rgba(255,255,255,0.07),transparent_65%)]" aria-hidden />
       <div className="relative mx-auto flex max-w-3xl flex-col px-6 pb-16 pt-[14vh]">
-        <h1 className="text-center text-3xl font-semibold tracking-tight text-white">What should GRYFYN work on?</h1>
+        <h1 className="text-center text-4xl font-medium tracking-[-0.045em] text-white">What should <em className="accent-serif text-[1.08em]">GRYFYN</em> work on?</h1>
         <p className="mt-2 text-center text-sm text-slate-400">It plans, codes and tests in its own workspace, then opens a reviewed pull request.</p>
 
-        <form onSubmit={submit} className="mt-8 rounded-2xl border border-white/10 bg-slate-900/80 shadow-2xl shadow-violet-950/30 focus-within:border-violet-500/50" data-testid="new-session-form">
+        <form onSubmit={submit} className="mt-8 rounded-2xl border border-white/10 bg-slate-900/80 shadow-2xl shadow-black focus-within:border-white/30" data-testid="new-session-form">
           <textarea
             autoFocus rows={4} value={prompt} onChange={(e) => setPrompt(e.target.value)} onKeyDown={onKey}
             placeholder="Describe a task: a bug to fix, a feature to build, tests to write…"
@@ -58,7 +58,7 @@ export function HomePage() {
               <input value={repoRef} onChange={(e) => setRepoRef(e.target.value)} placeholder="branch" className="min-w-0 flex-1 bg-transparent text-slate-200 placeholder:text-slate-500 focus:outline-none" />
             </label>
             <button type="submit" disabled={!prompt.trim() || create.isPending} aria-label="Start session"
-              className="grid size-9 place-items-center rounded-full bg-violet-600 text-white transition hover:bg-violet-500 disabled:bg-slate-700 disabled:text-slate-500" data-testid="create-session">
+              className="btn-solid grid size-9 place-items-center rounded-full" data-testid="create-session">
               <ArrowUp className={cx('size-4', create.isPending && 'animate-bounce')} />
             </button>
           </div>

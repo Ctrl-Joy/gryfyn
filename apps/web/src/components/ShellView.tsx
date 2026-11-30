@@ -44,7 +44,7 @@ export function ShellView({ sessionId, events, live, focusKey, follow }: { sessi
   }, [cmds, focusKey, follow]);
 
   return (
-    <div className="flex h-full flex-col bg-[#05070d]" data-testid="shell-view">
+    <div className="flex h-full flex-col bg-black" data-testid="shell-view">
       <div className="flex items-center gap-2 border-b border-white/5 px-3 py-1.5 text-xs text-slate-400">
         <SquareTerminal className="size-3.5" aria-hidden />{cmds.length} command{cmds.length === 1 ? '' : 's'}
         <Button variant={terminal ? 'primary' : 'secondary'} className="ml-auto px-2 py-0.5 text-xs" disabled={!live} onClick={() => setTerminal((v) => !v)} data-testid="open-terminal"

@@ -6,8 +6,8 @@ export { cx };
 
 type Variant = 'primary' | 'secondary' | 'danger' | 'ghost';
 const VARIANTS: Record<Variant, string> = {
-  primary: 'bg-violet-600 text-white hover:bg-violet-500 disabled:bg-violet-600/50',
-  secondary: 'bg-slate-800 text-slate-100 hover:bg-slate-700 border border-slate-700 disabled:opacity-50',
+  primary: 'btn-solid',
+  secondary: 'btn-ghost',
   danger: 'bg-rose-600/90 text-white hover:bg-rose-500 disabled:opacity-50',
   ghost: 'text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-40',
 };

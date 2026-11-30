@@ -37,7 +37,7 @@ function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => 
     return (
       <aside className="flex w-12 shrink-0 flex-col items-center gap-2 border-r border-white/5 bg-slate-950 py-3">
         <button onClick={onToggle} className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 hover:text-white" aria-label="Expand sidebar"><PanelLeftOpen className="size-4" /></button>
-        <button onClick={() => navigate('/')} className="rounded-md bg-violet-600 p-1.5 text-white hover:bg-violet-500" aria-label="New session"><Plus className="size-4" /></button>
+        <button onClick={() => navigate('/')} className="btn-solid rounded-md p-1.5" aria-label="New session"><Plus className="size-4" /></button>
       </aside>
     );
   }
@@ -49,7 +49,7 @@ function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => 
         <button onClick={onToggle} className="ml-auto rounded-md p-1 text-slate-500 hover:bg-white/5 hover:text-white" aria-label="Collapse sidebar"><PanelLeftClose className="size-4" /></button>
       </div>
       <div className="space-y-2 px-3">
-        <button onClick={() => navigate('/')} className="flex w-full items-center gap-2 rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white hover:bg-violet-500" data-testid="new-session">
+        <button onClick={() => navigate('/')} className="btn-solid flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm font-medium" data-testid="new-session">
           <Plus className="size-4" aria-hidden />New session
         </button>
         <label className="flex items-center gap-2 rounded-md border border-white/5 bg-white/[0.03] px-2 py-1.5 text-sm text-slate-400 focus-within:border-violet-500/50">
@@ -97,7 +97,11 @@ function Shell() {
     window.addEventListener('gryfyn:unauthorized', out);
     return () => window.removeEventListener('gryfyn:unauthorized', out);
   }, [navigate]);
-  if (!authed && !getToken()) return <Navigate to="/login" replace />;
+  if (!authed && !getToken()) {
+    // Visitors who are not signed in see the public landing page; deep links go to sign-in.
+    if (location.pathname === '/') { location.replace('/landing/'); return null; }
+    return <Navigate to="/login" replace />;
+  }
   const toggle = () => setCollapsed((c) => { try { localStorage.setItem('gryfyn.sidebar', c ? 'open' : 'collapsed'); } catch { /* ignore */ } return !c; });
   return (
     <div className="flex h-full">

@@ -1,15 +1,102 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
 
-@custom-variant dark (&:where(.dark, .dark *));
-
-@theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
-  --color-accent: oklch(0.72 0.16 295);
+/* The same self-hosted fonts as the landing page (apps/web/public/landing, SIL OFL). */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/landing/inter.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Instrument Serif";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/landing/instrument-serif-italic.woff2") format("woff2");
 }
 
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * GRYFYN theme: pure black, neutral greys, silver accents, white liquid-glass buttons; Inter for the UI and
+ * Instrument Serif italic for accents. The violet and slate scales are remapped, so every accent and surface in the
+ * app follows the theme.
+ */
+@theme {
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Instrument Serif", "Times New Roman", Times, serif;
+  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --color-slate-50: #fafafa;
+  --color-slate-100: #f2f2f2;
+  --color-slate-200: #e6e6e6;
+  --color-slate-300: #d8d8d8;
+  --color-slate-400: #a8a8a8;
+  --color-slate-500: #8a8a8a;
+  --color-slate-600: #5c5c5c;
+  --color-slate-700: #3a3a3a;
+  --color-slate-800: #1e1e1e;
+  --color-slate-900: #0d0d0d;
+  --color-slate-950: #000000;
+
+  --color-violet-100: #f6f6f6;
+  --color-violet-200: #ececec;
+  --color-violet-300: #dedede;
+  --color-violet-400: #c6c6c6;
+  --color-violet-500: #9a9a9a;
+  --color-violet-600: #6e6e6e;
+  --color-violet-700: #4a4a4a;
+  --color-violet-900: #1a1a1a;
+  --color-violet-950: #0a0a0a;
+
+  --color-accent: #ffffff;
+}
+
+html, body { background: #000000; color: #ffffff; }
 html, body, #root { height: 100%; }
-body { @apply bg-slate-950 text-slate-200 antialiased; }
-::selection { @apply bg-violet-500/40; }
-.scroll-thin { scrollbar-width: thin; scrollbar-color: rgb(51 65 85) transparent; }
+body {
+  @apply antialiased;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  letter-spacing: -0.01em;
+}
+::selection { background: rgba(255, 255, 255, 0.22); }
+.scroll-thin { scrollbar-width: thin; scrollbar-color: #2a2a2a transparent; }
+
+/* Serif italic accent, as in the landing page headline. */
+.accent-serif { font-family: var(--font-serif); font-style: italic; font-weight: 400; letter-spacing: -0.03em; color: #9a9a9a; }
+
+/* Liquid-glass buttons, shared with the landing page. */
+.btn-solid, .btn-ghost { position: relative; isolation: isolate; overflow: hidden; transition: background 0.35s ease, border-color 0.35s ease, box-shadow 0.35s ease, color 0.35s ease, filter 0.35s ease; }
+.btn-solid::after, .btn-ghost::after {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(115deg, transparent 20%, rgba(255, 255, 255, 0.45) 48%, transparent 76%);
+  transform: translateX(-130%); transition: transform 0.65s ease;
+}
+.btn-solid:hover:not(:disabled)::after, .btn-ghost:hover:not(:disabled)::after { transform: translateX(130%); }
+.btn-solid {
+  background: linear-gradient(180deg, #ffffff 0%, #e7e7e7 48%, #cfcfcf 100%);
+  color: #111111; border: 1px solid #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+.btn-solid:hover:not(:disabled) {
+  background: linear-gradient(180deg, #ffffff 0%, #f3f6ff 42%, #d5def2 100%);
+  border-color: #f2f6ff;
+  box-shadow: inset 0 1px 0 #fff, 0 0 22px rgba(186, 208, 255, 0.35), 0 8px 18px rgba(255, 255, 255, 0.12);
+}
+.btn-solid:disabled { background: #2a2a2a; border-color: #3a3a3a; color: #7a7a7a; box-shadow: none; }
+.btn-ghost {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.1), rgba(0, 0, 0, 0.45) 50%, rgba(160, 175, 200, 0.08));
+  color: #ffffff; border: 1px solid rgba(198, 198, 198, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(210, 225, 255, 0.18), rgba(0, 0, 0, 0.35) 48%, rgba(180, 195, 220, 0.16));
+  border-color: rgba(220, 230, 255, 0.75);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 20px rgba(170, 200, 255, 0.22);
+}
+.btn-ghost:disabled { opacity: 0.45; }
