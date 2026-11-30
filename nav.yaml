@@ -60,7 +60,14 @@ services:
       # Notifications: {"ops": {"type": "slack", "url": "<incoming webhook URL>"}}; the URLs are secrets.
       - key: GRYFYN_NOTIFY_CHANNELS
         sync: false
-      # PR previews: {"<owner>/<repo>": "<NAV service id (srv_…)>"} for repositories NAV deploys in this workspace.
+      # Needs a NAV with the platform fixes (Ctrl-Joy/nav gryfyn-platform-fixes); leave unset on an older NAV.
+      # Ports humans can open as live previews of a workspace, e.g. [3000,5173,8080].
+      - key: GRYFYN_SANDBOX_PREVIEW_PORTS
+        sync: false
+      # Egress allowlist for workspaces, e.g. ["registry.npmjs.org","pypi.org","files.pythonhosted.org"].
+      - key: GRYFYN_SANDBOX_ALLOWED_HOSTS
+        sync: false
+      # PR previews: {"<owner>/<repo>": "<NAV service id or slug>"} for repositories NAV deploys in this workspace.
       - key: GRYFYN_PREVIEW_SERVICES
         sync: false
       # The error-to-PR pipeline below; automations with `pipeline: true` hand their events to it.
@@ -78,6 +85,9 @@ services:
         fromService: { name: gryfyn, property: hostport }
       - key: GRYFYN_PIPELINE_POLL_SECONDS
         value: 60
+      # "1" on a NAV with workflow signals: wait for GRYFYN's signal instead of polling every minute.
+      - key: GRYFYN_PIPELINE_SIGNALS
+        value: "0"
       - fromGroup: gryfyn-pipeline
 
   # The public landing page (apps/web/public/landing): a static site served by NAV's edge, no build step.

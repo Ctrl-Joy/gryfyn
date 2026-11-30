@@ -23,6 +23,8 @@ const host = process.env.GRYFYN_TEST_PIPELINE_HOST;
 const enabled = !!(process.env.NAV_TOKEN && process.env.GRYFYN_DATABASE_URL && host);
 const PIPELINE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../pipeline');
 const TOKEN = 'pipeline-token-' + 'p'.repeat(24);
+/** NAV with workflow signals: the pipeline waits for GRYFYN's signal instead of polling (GRYFYN_TEST_PIPELINE_SIGNALS=1). */
+const SIGNALS = process.env.GRYFYN_TEST_PIPELINE_SIGNALS === '1';
 
 describe('stage 4: error-to-PR pipeline on NAV Workflows', { skip: !enabled && 'set NAV_*, GRYFYN_DATABASE_URL and GRYFYN_TEST_PIPELINE_HOST to run', timeout: 40 * 60_000 }, () => {
   let git: { server: Server; url: string };
@@ -65,7 +67,7 @@ describe('stage 4: error-to-PR pipeline on NAV Workflows', { skip: !enabled && '
 
     const { service: svc } = await nav<{ service: { id: string; slug: string } }>('POST', `/workspaces/${cfg.NAV_WORKSPACE_ID}/services`, {
       name: workflow, type: 'workflow', repoUrl: `${git.url}/gryfyn.git`, branch: 'main', rootDir: 'apps/pipeline',
-      envVars: [{ key: 'GRYFYN_URL', value: base }, { key: 'GRYFYN_PIPELINE_TOKEN', value: TOKEN }, { key: 'GRYFYN_PIPELINE_POLL_SECONDS', value: '2' }],
+      envVars: [{ key: 'GRYFYN_URL', value: base }, { key: 'GRYFYN_PIPELINE_TOKEN', value: TOKEN }, { key: 'GRYFYN_PIPELINE_POLL_SECONDS', value: '2' }, { key: 'GRYFYN_PIPELINE_SIGNALS', value: SIGNALS ? '1' : '0' }],
     });
     serviceId = svc.id;
     assert.equal(svc.slug, workflow, 'GRYFYN addresses the workflow by this slug');
@@ -110,7 +112,7 @@ describe('stage 4: error-to-PR pipeline on NAV Workflows', { skip: !enabled && '
     const started = await waitFor('handed to NAV', async () => (await events(a.id)).find((e) => e.id === eventId && e.workflowRunId));
     assert.equal(started.status, 'started');
 
-    const done = await waitFor('pipeline reported', async () => (await events(a.id)).find((e) => e.id === eventId && e.status !== 'started'), 15 * 60_000);
+    const done = await waitFor('pipeline reported', async () => { await app!.automations.tick(); return (await events(a.id)).find((e) => e.id === eventId && e.status !== 'started'); }, 15 * 60_000);
     assert.equal(done.status, 'done', done.reason ?? '');
     assert.match(done.reason ?? '', /delivery no_changes/);
     assert.ok(done.sessionId);
@@ -124,6 +126,12 @@ describe('stage 4: error-to-PR pipeline on NAV Workflows', { skip: !enabled && '
     assert.equal(tasks.filter((t) => t === 'gryfyn-session').length, 1, 'one session step');
     assert.equal(tasks.filter((t) => t === 'gryfyn-finish').length, 1, 'one report');
     assert.ok(tasks.filter((t) => t === 'gryfyn-state').length >= 1);
+    if (SIGNALS) {
+      // Woken by GRYFYN's signal rather than polling every 2 seconds: a handful of checks at most.
+      assert.ok(tasks.filter((t) => t === 'gryfyn-state').length <= 3, `state checks: ${tasks.filter((t) => t === 'gryfyn-state').length}`);
+      const { rows } = await app!.db.query('SELECT signalled_at FROM automation_events WHERE id = $1', [eventId]);
+      assert.ok(rows[0].signalled_at, 'GRYFYN signalled the run');
+    }
   });
 
   test('a GRYFYN outage while the run starts is retried; the run still creates exactly one session', async () => {
@@ -139,7 +147,7 @@ describe('stage 4: error-to-PR pipeline on NAV Workflows', { skip: !enabled && '
     await new Promise((r) => setTimeout(r, 25_000));
     await boot();
 
-    const done = await waitFor('pipeline reported', async () => (await events(body.automation.id)).find((e) => e.id === ev.id && e.status !== 'started'), 15 * 60_000);
+    const done = await waitFor('pipeline reported', async () => { await app?.automations.tick(); return (await events(body.automation.id)).find((e) => e.id === ev.id && e.status !== 'started'); }, 15 * 60_000);
     assert.equal(done.status, 'done', done.reason ?? '');
     const { rows } = await app!.db.query('SELECT count(*)::int AS n FROM sessions WHERE title = $1', [started.title]);
     assert.equal(rows[0].n, 1, 'exactly one session');

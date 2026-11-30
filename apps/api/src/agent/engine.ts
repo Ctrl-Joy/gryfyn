@@ -255,7 +255,7 @@ export class AgentEngine {
         const s = await this.#sessions.get(sessionId);
         const { rows: [repo] } = await client.query(
           `SELECT payload->>'head' AS head FROM session_events WHERE session_id = $1 AND type = 'repo.ready' ORDER BY id DESC LIMIT 1`, [sessionId]);
-        const text = firstUserMessage({ prompt: s.prompt, repoUrl: s.repoUrl, repoRef: s.repoRef, head: repo?.head ?? null });
+        const text = firstUserMessage({ prompt: s.prompt, repoUrl: s.repoUrl, repoRef: s.repoRef, head: repo?.head ?? null, previewPorts: this.#cfg.GRYFYN_SANDBOX_PREVIEW_PORTS });
         await this.#appendMessage(client, sessionId, rows[0].id, 'user', [{ type: 'text', text }]);
       }
       await client.query('COMMIT');

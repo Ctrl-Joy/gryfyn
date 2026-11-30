@@ -33,12 +33,15 @@ export function systemPrompt(opts: { browser: boolean; children?: boolean }): st
     : '');
 }
 
-export function firstUserMessage(input: { prompt: string; repoUrl: string | null; repoRef: string | null; head?: string | null }): string {
+export function firstUserMessage(input: { prompt: string; repoUrl: string | null; repoRef: string | null; head?: string | null; previewPorts?: number[] }): string {
   const lines = ['<task>', input.prompt.trim(), '</task>'];
   if (input.repoUrl) {
     lines.push('', `Repository: ${input.repoUrl}${input.repoRef ? ` (branch ${input.repoRef})` : ''}, checked out at /workspace/repo${input.head ? ` at ${input.head}` : ''}.`);
   } else {
     lines.push('', 'No repository was provided; work in /workspace.');
+  }
+  if (input.previewPorts?.length) {
+    lines.push('', `Humans can open apps you run on port${input.previewPorts.length > 1 ? 's' : ''} ${input.previewPorts.join(', ')} as live previews in their own browser. When you run a web app for them to see, serve it on one of those ports and listen on 0.0.0.0 (not 127.0.0.1).`);
   }
   return lines.join('\n');
 }

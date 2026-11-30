@@ -13,7 +13,7 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db.ts';
 import type { AgentEngine } from '../agent/engine.ts';
 import type { DeliveryService } from '../delivery/service.ts';
-import type { NavClient } from '../nav/client.ts';
+import { NavError, isMissingRoute, type NavClient } from '../nav/client.ts';
 import { SessionError, type SessionService } from '../sessions/service.ts';
 import { nextRun, parseCron } from './cron.ts';
 import { hashSecret, renderFollowup, renderPrompt, scheduleEvent, triggerSchema, type Incoming, type Trigger } from './triggers.ts';
@@ -69,6 +69,8 @@ export interface EventState {
 interface Outcome { status: 'done' | 'failed'; reason: string; pause?: boolean }
 
 export const PIPELINE_TASK = 'error-to-pr';
+/** Matches apps/pipeline's STATE_SIGNAL. */
+export const PIPELINE_SIGNAL = 'gryfyn-state';
 
 export const automationInput = z.object({
   name: z.string().trim().min(1).max(120),
@@ -92,7 +94,7 @@ const EV_COLS = 'id, automation_id, source, kind, subject, status, reason, title
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 /** An event with its session, latest agent run and delivery: what #assess decides on. */
-const STATE_SQL = `SELECT e.id, e.status AS event_status, e.reason AS event_reason, e.session_id, e.started_at, e.workflow_run_id,
+const STATE_SQL = `SELECT e.id, e.status AS event_status, e.reason AS event_reason, e.session_id, e.started_at, e.workflow_run_id, e.signalled_at,
     s.status AS session_status, s.status_reason, r.status AS run_status, r.stop_reason,
     d.status AS delivery_status, d.status_reason AS delivery_reason, d.pr_url,
     (SELECT count(*)::int FROM agent_runs x WHERE x.session_id = e.session_id) AS runs
@@ -399,6 +401,8 @@ export class AutomationService {
       if (r.workflow_run_id) {
         // The pipeline owns this event and reports its outcome; step in only if its run ended without doing so.
         outcome = await this.#orphanedPipeline(r.workflow_run_id);
+        // Its outcome is ready: wake a run waiting for it (NAV with workflow signals) instead of letting it poll.
+        if (!outcome && !r.signalled_at && this.#assess(r).outcome) await this.#signal(String(r.id), r.workflow_run_id);
       } else {
         const a = this.#assess(r);
         if (a.startAgent) await this.#d.engine.start(r.session_id).catch(() => {});
@@ -407,6 +411,16 @@ export class AutomationService {
       if (outcome && await this.#apply(r.id, r.session_id, outcome)) done.push(String(r.id));
     }
     return done;
+  }
+
+  /** Signals once; a NAV without signals (or a finished run) is not an error: the pipeline polls then. */
+  async #signal(eventId: string, runId: string): Promise<void> {
+    try {
+      await this.#d.nav.signalWorkflowRun(runId, PIPELINE_SIGNAL, { eventId });
+    } catch (err) {
+      if (!isMissingRoute(err) && !(err instanceof NavError && err.status === 409)) return; // retried next tick
+    }
+    await this.#d.db.query('UPDATE automation_events SET signalled_at = now() WHERE id = $1', [eventId]);
   }
 
   async #orphanedPipeline(runId: string): Promise<Outcome | null> {

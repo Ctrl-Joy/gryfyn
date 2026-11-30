@@ -1,8 +1,9 @@
 // What the agent saw in its browser: every browser tool call with its URL, status, console and page errors, and the
 // screenshot (fetched with the API token and shown from a blob URL).
-import { AlertTriangle, Globe } from 'lucide-react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { AlertTriangle, ExternalLink, Globe, Radio } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { fetchFile, type SessionEvent } from '../lib/api.ts';
+import { api, fetchFile, type SessionEvent } from '../lib/api.ts';
 import { time } from '../lib/format.ts';
 import { cx } from './ui.tsx';
 
@@ -32,7 +33,43 @@ function Screenshot({ sessionId, path }: { sessionId: string; path: string }) {
   return <img src={src} alt={`Screenshot of ${path}`} className="w-full rounded border border-slate-800" data-testid="screenshot" />;
 }
 
+/**
+ * Live previews (NAV sandbox previews): open an app running in the workspace in your own browser. NAV hands out a
+ * sign-in link valid for 5 minutes, so the link is fetched on click and then opened by a second click (browsers
+ * block pop-ups that open after a network request).
+ */
+function LivePreviews({ sessionId, enabled }: { sessionId: string; enabled: boolean }) {
+  const ports = useQuery({ queryKey: ['previews', sessionId], queryFn: () => api<{ ports: number[] }>('GET', `/api/v1/sessions/${sessionId}/previews`), enabled });
+  const link = useMutation({ mutationFn: (port: number) => api<{ port: number; url: string; signInUrl: string; signInExpiresAt: string }>('POST', `/api/v1/sessions/${sessionId}/previews`, { port }) });
+  const list = ports.data?.ports ?? [];
+  if (!enabled || !list.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-white/5 px-3 py-2 text-xs" data-testid="live-previews">
+      <Radio className="size-3.5 text-emerald-400" aria-hidden /><span className="text-slate-400">Live preview</span>
+      {list.map((p) => (
+        <button key={p} onClick={() => link.mutate(p)} className="btn-ghost rounded-md px-2 py-0.5" data-testid={`preview-port-${p}`}>:{p}</button>
+      ))}
+      {link.data && (
+        <a href={link.data.signInUrl} target="_blank" rel="noopener noreferrer" className="btn-solid flex items-center gap-1 rounded-md px-2 py-0.5 font-medium" data-testid="preview-open">
+          Open :{link.data.port}<ExternalLink className="size-3" aria-hidden />
+        </a>
+      )}
+      {link.error && <span role="alert" className="text-rose-300">{(link.error as Error).message}</span>}
+      <span className="ml-auto text-slate-600">serve on 0.0.0.0</span>
+    </div>
+  );
+}
+
 export function BrowserView({ sessionId, events, enabled }: { sessionId: string; events: SessionEvent[]; enabled: boolean }) {
+  return (
+    <div className="flex h-full flex-col">
+      <LivePreviews sessionId={sessionId} enabled={enabled} />
+      <div className="min-h-0 flex-1"><BrowserChecks sessionId={sessionId} events={events} enabled={enabled} /></div>
+    </div>
+  );
+}
+
+function BrowserChecks({ sessionId, events, enabled }: { sessionId: string; events: SessionEvent[]; enabled: boolean }) {
   const shots = useMemo(() => browserShots(events), [events]);
   const [selected, setSelected] = useState<string | null>(null);
   const current = shots.find((s) => s.id === selected) ?? shots[0];

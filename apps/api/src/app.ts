@@ -115,7 +115,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
     return { ok: true, service: 'gryfyn-api', agent: engine.available ? { model: engine.model } : null };
   });
 
-  registerSessionRoutes(server, { db, sessions, bus, nav });
+  registerSessionRoutes(server, { db, sessions, bus, nav, previewPorts: cfg.GRYFYN_SANDBOX_PREVIEW_PORTS });
   registerAgentRoutes(server, { engine });
   registerDeliveryRoutes(server, { delivery });
   registerAutomationRoutes(server, { automations, cfg });

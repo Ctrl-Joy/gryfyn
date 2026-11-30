@@ -8,7 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { WebSocketServer, type WebSocket, type RawData } from 'ws';
 import { z } from 'zod';
 import type { Db } from '../db.ts';
-import type { NavClient } from '../nav/client.ts';
+import { NavError, isMissingRoute, type NavClient } from '../nav/client.ts';
 import { appendEvent, listEvents, type EventBus } from './events.ts';
 import { SessionError, type SessionService, type SessionStatus } from './service.ts';
 import { ToolError, writeWorkspaceFile } from '../agent/tools.ts';
@@ -41,8 +41,9 @@ class TicketStore {
   }
 }
 
-export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sessions: SessionService; bus: EventBus; nav: NavClient }): void {
+export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sessions: SessionService; bus: EventBus; nav: NavClient; previewPorts?: number[] }): void {
   const { db, sessions, bus, nav } = deps;
+  const previewPorts = deps.previewPorts ?? [];
   const tickets = new TicketStore();
 
   app.post('/api/v1/sessions', async (req, reply) => {
@@ -140,6 +141,25 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sess
     catch (err) { if (err instanceof ToolError) throw new SessionError(422, 'write_failed', err.message); throw err; }
     await appendEvent(db, req.params.id, 'file.written', { path: p, bytes: data.length, actor: 'user' });
     return { path: p, bytes: data.length };
+  });
+
+  // Live previews of apps running in the workspace (NAV sandbox previews on GRYFYN_SANDBOX_PREVIEW_PORTS): a short-
+  // lived sign-in link that opens the app in the person's own browser.
+  app.get<{ Params: { id: string } }>('/api/v1/sessions/:id/previews', async (req) => {
+    await sessions.get(req.params.id);
+    return { ports: previewPorts };
+  });
+  app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/previews', async (req) => {
+    const { port } = z.object({ port: z.number().int().min(1).max(65535) }).parse(req.body);
+    if (!previewPorts.includes(port)) throw new SessionError(400, 'invalid_port', `port ${port} is not a preview port (configured: ${previewPorts.join(', ') || 'none'}; set GRYFYN_SANDBOX_PREVIEW_PORTS)`);
+    const sandboxId = await liveSandbox(req.params.id);
+    try {
+      return await nav.createSandboxPreview(sandboxId, port);
+    } catch (err) {
+      if (isMissingRoute(err)) throw new SessionError(501, 'unsupported', 'this NAV does not support sandbox previews yet; upgrade NAV');
+      if (err instanceof NavError && err.status === 400) throw new SessionError(409, 'not_a_preview_port', `${err.message} (the workspace was created before this port was configured; restart the session)`);
+      throw err;
+    }
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/pause', async (req) => sessions.pause(req.params.id));

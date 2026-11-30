@@ -37,7 +37,13 @@ export interface CreateSandboxInput {
   networkAccess?: 'none' | 'egress';
   env?: Record<string, string>;
   snapshotId?: string;
+  /** Egress only to these hosts (NAV with allowed hosts; implies egress). */
+  allowedHosts?: string[];
+  /** Ports that get a private preview URL (NAV with sandbox previews). */
+  ports?: number[];
 }
+
+export interface NavSandboxPreview { port: number; url: string; signInUrl: string; signInExpiresAt: string; sessionSeconds: number }
 
 export class NavError extends Error {
   readonly status: number;
@@ -62,6 +68,11 @@ export interface NavWorkflowRun {
   output: unknown;
   error: string | null;
   attempts: number;
+}
+
+/** An older NAV that lacks an endpoint answers 404 "route not found" (not "sandbox not found"). */
+export function isMissingRoute(err: unknown): boolean {
+  return err instanceof NavError && err.status === 404 && /route not found/i.test(err.message);
 }
 
 export class NavClient {
@@ -144,6 +155,26 @@ export class NavClient {
   async readFile(id: string, path: string): Promise<Uint8Array> {
     const res = await this.#request('GET', `/sandboxes/${id}/files?${new URLSearchParams({ path })}`, { timeoutMs: 300_000 });
     return new Uint8Array(await res.arrayBuffer());
+  }
+
+  /** A sign-in link for one preview port (valid 5 minutes; it sets a cookie for that preview host). */
+  createSandboxPreview(id: string, port: number): Promise<NavSandboxPreview> {
+    return this.#json('POST', `/sandboxes/${id}/previews`, { json: { port } });
+  }
+
+  /** Wakes a workflow run waiting in ctx.waitForSignal(name) (buffered when it is not waiting yet). */
+  signalWorkflowRun(runId: string, name: string, payload?: unknown): Promise<{ delivered: boolean; buffered: boolean }> {
+    return this.#json('POST', `/workflow-runs/${encodeURIComponent(runId)}/signal`, { json: { name, payload } });
+  }
+
+  /** Native pause (NAV with pause/resume): processes stop, /workspace and $HOME stay, the TTL clock stops. */
+  pauseSandbox(id: string, opts: { keepHome?: boolean } = {}): Promise<NavSandbox> {
+    return this.#json('POST', `/sandboxes/${id}/pause`, { json: { keepHome: opts.keepHome ?? true }, timeoutMs: 300_000 });
+  }
+
+  /** Native resume, on the same node with the TTL that was left. */
+  resumeSandbox(id: string): Promise<NavSandbox> {
+    return this.#json('POST', `/sandboxes/${id}/resume`, { json: {}, timeoutMs: 300_000 });
   }
 
   createSnapshot(id: string, name?: string): Promise<NavSnapshot> {

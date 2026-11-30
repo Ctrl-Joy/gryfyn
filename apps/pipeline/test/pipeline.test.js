@@ -84,3 +84,23 @@ test('poll interval is clamped', () => {
   assert.equal(pollMs({ GRYFYN_PIPELINE_POLL_SECONDS: 'abc' }), 60_000);
   assert.equal(pollMs({ GRYFYN_PIPELINE_POLL_SECONDS: '99999' }), 3_600_000);
 });
+
+test('with signals: between checks the run waits for GRYFYN\'s "gryfyn-state" signal; a timeout just checks again', async () => {
+  process.env.GRYFYN_PIPELINE_SIGNALS = '1';
+  try {
+    const input = { eventId: '9' };
+    const exec = (steps) => execute({ task: 'error-to-pr', input, steps });
+    const s = [run(1, 'gryfyn-session', { sessionId: 'ses_9' }), run(2, 'gryfyn-state', pending)];
+    assert.deepEqual((await exec(s)).steps, [{ seq: 3, kind: 'signal', name: 'gryfyn-state', timeoutMs: 30 * 60_000 }]);
+    // The wait timed out (no signal in 30 minutes): it checks again rather than failing.
+    s.push({ seq: 3, kind: 'signal', name: 'gryfyn-state', status: 'timed_out' });
+    assert.deepEqual((await exec(s)).steps, [{ seq: 4, kind: 'run', task: 'gryfyn-state', input: { eventId: '9' } }]);
+    s.push(run(4, 'gryfyn-state', pending));
+    // This time GRYFYN signals; the next check sees the outcome.
+    s.push({ seq: 5, kind: 'signal', name: 'gryfyn-state', status: 'succeeded', output: { settled: true } });
+    s.push(run(6, 'gryfyn-state', settled));
+    assert.deepEqual((await exec(s)).steps.map((x) => x.task), ['gryfyn-finish']);
+  } finally {
+    delete process.env.GRYFYN_PIPELINE_SIGNALS;
+  }
+});

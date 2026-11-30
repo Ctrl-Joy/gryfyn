@@ -102,28 +102,40 @@ describe('stage 1: sessions on NAV', { skip: !enabled && 'set NAV_* and GRYFYN_D
     assert.match(caps.stdout, /CapEff:\s+0+\b/, 'no effective capabilities');
   });
 
-  test('pause snapshots and releases the workspace; resume restores it', async () => {
+  test('pause releases the workspace; resume restores it (native pause on a NAV with it, else snapshot)', async () => {
     const s = await newReadySession('pause/resume');
     const oldSandbox = s.sandboxId!;
-    const w = await api<{ exitCode: number }>(base, 'POST', `/api/v1/sessions/${s.id}/exec`, { command: 'echo kept-across-pause > notes.txt && git add notes.txt' });
+    const w = await api<{ exitCode: number }>(base, 'POST', `/api/v1/sessions/${s.id}/exec`, { command: 'echo kept-across-pause > notes.txt && git add notes.txt && echo home-kept > "$HOME/h.txt"' });
     assert.equal(w.body.exitCode, 0);
 
     assert.equal((await api(base, 'POST', `/api/v1/sessions/${s.id}/pause`)).status, 200);
     const paused = await waitForStatus(base, s.id, ['paused']);
-    assert.ok(paused.snapshotId?.length);
-    assert.equal(paused.sandboxId, null);
-    const old = await app.nav.getSandbox(oldSandbox).catch((e: NavError) => e);
-    assert.ok(old instanceof NavError ? old.status === 404 : old.status !== 'running', 'old sandbox is gone');
+    const native = !paused.snapshotId;
+    if (native) {
+      // The sandbox is kept, paused: no copy, processes stopped, CPU and memory freed.
+      assert.equal(paused.sandboxId, oldSandbox);
+      assert.equal((await app.nav.getSandbox(oldSandbox)).status, 'paused');
+    } else {
+      assert.equal(paused.sandboxId, null);
+      const old = await app.nav.getSandbox(oldSandbox).catch((e: NavError) => e);
+      assert.ok(old instanceof NavError ? old.status === 404 : old.status !== 'running', 'old sandbox is gone');
+    }
 
     // Commands are refused while paused.
     assert.equal((await api(base, 'POST', `/api/v1/sessions/${s.id}/exec`, { command: 'true' })).status, 409);
 
     assert.equal((await api(base, 'POST', `/api/v1/sessions/${s.id}/resume`)).status, 200);
     const resumed = await waitForStatus(base, s.id, ['ready']);
-    assert.notEqual(resumed.sandboxId, oldSandbox);
+    if (native) assert.equal(resumed.sandboxId, oldSandbox, 'the same sandbox wakes up');
+    else assert.notEqual(resumed.sandboxId, oldSandbox);
     const r = await api<{ exitCode: number; stdout: string }>(base, 'POST', `/api/v1/sessions/${s.id}/exec`, { command: 'cat notes.txt && git diff --cached --name-only' });
     assert.equal(r.body.exitCode, 0);
     assert.equal(r.body.stdout, 'kept-across-pause\nnotes.txt\n');
+    if (native) {
+      const h = await api<{ stdout: string }>(base, 'POST', `/api/v1/sessions/${s.id}/exec`, { command: 'cat "$HOME/h.txt"' });
+      assert.equal(h.body.stdout, 'home-kept\n', '$HOME survives a native pause');
+      assert.ok(Date.parse(resumed.deadlineAt) <= Date.parse((await app.nav.getSandbox(oldSandbox)).expiresAt), 'deadline within the sandbox TTL');
+    }
   });
 
   test('sessions, events and workspaces survive an API restart; SSE resumes from Last-Event-ID', async () => {
@@ -167,7 +179,7 @@ describe('stage 1: sessions on NAV', { skip: !enabled && 'set NAV_* and GRYFYN_D
     assert.ok(r.actions.some((a) => a.startsWith(`${s.id}: finishing pause`)), JSON.stringify(r.actions));
     await app.sessions.settle();
     const after = await waitForStatus(base, s.id, ['paused']);
-    assert.ok(after.snapshotId);
+    assert.ok(after.snapshotId || (after.sandboxId && (await app.nav.getSandbox(after.sandboxId)).status === 'paused'));
   });
 
   test('reconciler stops sessions past their deadline and deletes the workspace', async () => {

@@ -35,7 +35,25 @@ NAV commit `f6ea165`. GRYFYN talks to NAV only through `apps/api/src/nav/client.
 - `NAV_SANDBOX_IMAGES=node:22-bookworm` (or your own image prefix): GRYFYN's workspace image needs `git` and
   `tar`, which NAV's default slim images lack. NAV only pulls allowlisted public images from their registry.
 
-## Gaps and how GRYFYN handles them
+## NAV platform fixes (Ctrl-Joy/nav `gryfyn-platform-fixes`, commit `5525c7b`)
+
+GRYFYN uses these when the NAV has them and falls back otherwise (an older NAV answers "route not found"):
+
+| NAV feature | How GRYFYN uses it |
+|---|---|
+| `POST /sandboxes/:id/pause` / `/resume` (keeps `/workspace` and `$HOME`, stops the TTL clock) | Pause and resume use it; the snapshot path remains for an older NAV. A resumed sandbox keeps only the TTL it had left, so the session's new deadline is capped at the sandbox's expiry. |
+| `ctx.waitForSignal` + `POST /workflow-runs/:id/signal` | With `GRYFYN_PIPELINE_SIGNALS=1` the pipeline waits for GRYFYN's `gryfyn-state` signal (sent once per event, recorded in `signalled_at`) instead of polling; it re-checks at least every 30 minutes. |
+| Sandbox `ports` + `POST /sandboxes/:id/previews` | `GRYFYN_SANDBOX_PREVIEW_PORTS`: `GET/POST /api/v1/sessions/:id/previews` returns a sign-in link; the UI's Browser tab opens it; the agent is told to serve on those ports on 0.0.0.0. |
+| `allowedHosts` (with `networkAccess: egress`) | `GRYFYN_SANDBOX_ALLOWED_HOSTS`: workspaces reach only those hosts through NAV's egress proxy. |
+| File uploads keep owner and mode; `umask 022`; `user` | GRYFYN's staged write still works and stays (it is correct on both). |
+| Slugs on `/services/:id`; branch previews without duplicates | `GRYFYN_PREVIEW_SERVICES` may name a service by slug. |
+| Image digest cache, Docker Hub fallback, registry mirror and credentials; default health check; configurable open-files limit | Operator settings; nothing for GRYFYN to change. |
+
+Still missing in NAV: extending a sandbox's TTL (`PATCH /sandboxes/:id {ttlSeconds}`); the sandbox image allowlist is
+only an operator setting (`NAV_SANDBOX_IMAGES`, and its defaults have no image with git); `allowedHosts` is documented
+as implying egress but is refused without `networkAccess: "egress"`.
+
+## Gaps and how GRYFYN handles them (on a NAV without the fixes)
 | Gap | Handling |
 |---|---|
 | No native pause/resume | Snapshot + delete / create from snapshot. `$HOME` is tmpfs and is not part of a snapshot, so GRYFYN keeps no state there. |

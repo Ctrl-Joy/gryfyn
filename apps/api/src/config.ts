@@ -18,6 +18,24 @@ const schema = z.object({
   GRYFYN_SANDBOX_PLAN: z.string().default('medium'),
   /** Network for agent sandboxes: 'none' (default, safest) or 'egress' (NAV's filtered egress bridge). */
   GRYFYN_SANDBOX_NETWORK: z.enum(['none', 'egress']).default('none'),
+  /**
+   * Egress allowlist for workspaces (JSON array of hosts, "*.x" for subdomains; needs a NAV with allowed hosts). Set:
+   * workspaces reach only these hosts, whatever GRYFYN_SANDBOX_NETWORK says. Unset: GRYFYN_SANDBOX_NETWORK applies.
+   */
+  GRYFYN_SANDBOX_ALLOWED_HOSTS: z.string().default('[]').transform((s, ctx) => {
+    try { const v = JSON.parse(s); if (Array.isArray(v) && v.length <= 100 && v.every((x) => typeof x === 'string' && /^(\*\.)?[a-z0-9.-]+$/i.test(x))) return v as string[]; } catch { /* below */ }
+    ctx.addIssue({ code: 'custom', message: 'must be a JSON array of host names (at most 100)' });
+    return z.NEVER;
+  }),
+  /**
+   * Ports in each workspace that humans can open as private previews (JSON array, at most 10; needs a NAV with
+   * sandbox previews). The agent is told to serve apps on them, listening on 0.0.0.0.
+   */
+  GRYFYN_SANDBOX_PREVIEW_PORTS: z.string().default('[]').transform((s, ctx) => {
+    try { const v = JSON.parse(s); if (Array.isArray(v) && v.length <= 10 && v.every((x) => Number.isInteger(x) && x >= 1 && x <= 65535)) return v as number[]; } catch { /* below */ }
+    ctx.addIssue({ code: 'custom', message: 'must be a JSON array of up to 10 port numbers' });
+    return z.NEVER;
+  }),
   /** NAV sandbox TTL; GRYFYN renews nothing past GRYFYN_SESSION_MAX_SECONDS. */
   GRYFYN_SANDBOX_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(3600),
   /** Hard cap on a session's active lifetime. The reconciler stops anything older. */

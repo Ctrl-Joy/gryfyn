@@ -12,10 +12,18 @@
 //   GRYFYN_URL                   GRYFYN's base URL as this service reaches it (on NAV: gryfyn:10000, from the blueprint)
 //   GRYFYN_PIPELINE_TOKEN        the same value as GRYFYN's GRYFYN_PIPELINE_TOKEN (accepted only on /api/v1/pipeline)
 //   GRYFYN_PIPELINE_POLL_SECONDS how long to sleep between checks (default 60)
-import { NonRetryableError, task } from '@nav/workflows';
+//   GRYFYN_PIPELINE_SIGNALS      "1" (on a NAV with workflow signals): wait for GRYFYN's "gryfyn-state" signal between
+//                                checks instead of sleeping; a check still happens at least every 30 minutes
+import { NonRetryableError, SignalTimeoutError, task } from '@nav/workflows';
 
 /** 1 + 2 × polls + 1 steps must stay under NAV's 1000 recorded steps per run. */
 export const MAX_POLLS = 490;
+/** The signal GRYFYN sends when an event's session may have an outcome. */
+export const STATE_SIGNAL = 'gryfyn-state';
+/** With signals, the longest wait before checking anyway (a lost signal costs at most this). */
+export const SIGNAL_WAIT_MS = 30 * 60_000;
+
+export const useSignals = (env = process.env) => env.GRYFYN_PIPELINE_SIGNALS === '1';
 
 export function pollMs(env = process.env) {
   const n = Number(env.GRYFYN_PIPELINE_POLL_SECONDS ?? 60);
@@ -76,14 +84,22 @@ export const errorToPr = task('error-to-pr', {
 }, async (input, ctx) => {
   const eventId = eventIdOf(input);
   const wait = pollMs();
+  const signals = useSignals();
   const { sessionId } = await ctx.run(createSession, { eventId });
   let state = null;
   for (let i = 0; i < MAX_POLLS; i++) {
     state = await ctx.run(checkState, { eventId });
     if (state.settled) break;
-    await ctx.sleep(wait);
+    if (signals) {
+      // No process and no concurrency slot while waiting; GRYFYN signals when the outcome may be ready.
+      try { await ctx.waitForSignal(STATE_SIGNAL, { timeoutMs: SIGNAL_WAIT_MS }); }
+      catch (err) { if (!(err instanceof SignalTimeoutError)) throw err; }
+    } else {
+      await ctx.sleep(wait);
+    }
   }
-  const outcome = state?.settled ? state.outcome : { status: 'failed', reason: `no outcome after ${MAX_POLLS} checks ${wait / 1000}s apart` };
+  const outcome = state?.settled ? state.outcome
+    : { status: 'failed', reason: signals ? `no outcome after ${MAX_POLLS} checks` : `no outcome after ${MAX_POLLS} checks ${wait / 1000}s apart` };
   const { event } = await ctx.run(finish, { eventId, status: outcome.status, reason: outcome.reason });
   return {
     eventId, sessionId, status: event.status, reason: event.reason,

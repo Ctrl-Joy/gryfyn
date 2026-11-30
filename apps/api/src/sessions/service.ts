@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import type { Config } from '../config.ts';
 import type { Db } from '../db.ts';
 import { appendEvent } from './events.ts';
-import { NavError, type NavClient, type NavExecResult } from '../nav/client.ts';
+import { NavError, isMissingRoute, type NavClient, type NavExecResult } from '../nav/client.ts';
 import { assertRepoUrl, cloneToTemp, uploadRepo, SANDBOX_REPO_DIR } from '../git/transfer.ts';
 
 export type SessionStatus =
@@ -146,6 +146,15 @@ export class SessionService {
     while (this.#inflight.size) await Promise.all([...this.#inflight]);
   }
 
+  /** Newer NAV options, sent only when configured so an older NAV is unaffected. */
+  #sandboxExtras(): { allowedHosts?: string[]; ports?: number[]; networkAccess?: 'egress' } {
+    const out: { allowedHosts?: string[]; ports?: number[]; networkAccess?: 'egress' } = {};
+    // NAV takes an allowlist only with egress on (its proxy then refuses every other host).
+    if (this.#cfg.GRYFYN_SANDBOX_ALLOWED_HOSTS.length) { out.allowedHosts = this.#cfg.GRYFYN_SANDBOX_ALLOWED_HOSTS; out.networkAccess = 'egress'; }
+    if (this.#cfg.GRYFYN_SANDBOX_PREVIEW_PORTS.length) out.ports = this.#cfg.GRYFYN_SANDBOX_PREVIEW_PORTS;
+    return out;
+  }
+
   #ttlFor(deadlineAt: string): number {
     const remaining = Math.ceil((Date.parse(deadlineAt) - Date.now()) / 1000) + 300;
     return Math.min(86_400, Math.max(60, remaining));
@@ -186,6 +195,7 @@ export class SessionService {
         networkAccess: this.#cfg.GRYFYN_SANDBOX_NETWORK,
         ttlSeconds: this.#ttlFor(s.deadlineAt),
         env: { GRYFYN_SESSION_ID: id, GIT_TERMINAL_PROMPT: '0' },
+        ...this.#sandboxExtras(),
       });
       created = sb.id;
       if (!(await this.#claimSandbox(id, 'provisioning', sb.id))) return;
@@ -295,6 +305,24 @@ export class SessionService {
   async #finishPause(id: string): Promise<void> {
     const s = await this.get(id);
     try {
+      // A NAV with native pause keeps the sandbox (processes stopped, /workspace and $HOME kept, TTL clock stopped):
+      // nothing to copy, and resume is instant. An older NAV answers "route not found": snapshot and delete instead.
+      if (s.sandboxId) {
+        try {
+          await this.#nav.pauseSandbox(s.sandboxId, { keepHome: true });
+          await this.#db.query('UPDATE sessions SET snapshot_id = NULL, updated_at = now() WHERE id = $1', [id]);
+          await appendEvent(this.#db, id, 'workspace.paused', { sandboxId: s.sandboxId, native: true });
+          await this.#transition(id, ['pausing'], 'paused');
+          return;
+        } catch (err) {
+          if (!isMissingRoute(err) && !(await this.#alreadyPaused(s.sandboxId))) throw err;
+          if (!isMissingRoute(err)) {
+            // A pause retried after a crash: the sandbox is already paused.
+            await this.#transition(id, ['pausing'], 'paused');
+            return;
+          }
+        }
+      }
       if (!s.snapshotId || s.status === 'pausing') {
         const snap = await this.#nav.createSnapshot(s.sandboxId!, `gryfyn-${id}`);
         await this.#db.query('UPDATE sessions SET snapshot_id = $2, updated_at = now() WHERE id = $1', [id, snap.id]);
@@ -316,15 +344,36 @@ export class SessionService {
     return s;
   }
 
+  async #alreadyPaused(sandboxId: string): Promise<boolean> {
+    const sb = await this.#nav.getSandbox(sandboxId).catch(() => null);
+    return sb?.status === 'paused';
+  }
+
   async #finishResume(id: string): Promise<void> {
     const s = await this.get(id);
     let created: string | null = null;
+    // Paused natively (the sandbox was kept, no snapshot): wake the same sandbox.
+    if (s.sandboxId && !s.snapshotId) {
+      try {
+        const sb = await this.#nav.resumeSandbox(s.sandboxId);
+        // NAV resumes with the TTL that was left and cannot extend it: the session ends when its workspace does.
+        const expires = Date.parse(sb.expiresAt);
+        const set = Number.isFinite(expires) && expires < Date.parse(s.deadlineAt) ? { deadline_at: new Date(expires - 60_000) } : {};
+        await appendEvent(this.#db, id, 'workspace.resumed', { sandboxId: sb.id, native: true, expiresAt: sb.expiresAt });
+        await this.#transition(id, ['resuming'], 'ready', set);
+        this.#hooks.onReady?.(id);
+      } catch (err) {
+        await this.#fail(id, `resume failed: ${(err as Error).message}`);
+      }
+      return;
+    }
     try {
       if (s.sandboxId) await this.#nav.deleteSandbox(s.sandboxId);
       const sb = await this.#nav.createSandbox({
         name: `gryfyn-${id}`, snapshotId: s.snapshotId!, plan: this.#cfg.GRYFYN_SANDBOX_PLAN,
         networkAccess: this.#cfg.GRYFYN_SANDBOX_NETWORK, ttlSeconds: this.#ttlFor(s.deadlineAt),
         env: { GRYFYN_SESSION_ID: id, GIT_TERMINAL_PROMPT: '0' },
+        ...this.#sandboxExtras(),
       });
       created = sb.id;
       if (!(await this.#claimSandbox(id, 'resuming', sb.id))) return;
