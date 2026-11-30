@@ -9,6 +9,7 @@ import pg from 'pg';
 import { buildApp, type App } from '../src/app.ts';
 import { loadConfig, type Config } from '../src/config.ts';
 import type { Session, SessionStatus } from '../src/sessions/service.ts';
+import type { ModelClient } from '../src/agent/model.ts';
 
 export const TEST_TOKEN = 'test-token-' + 'x'.repeat(24);
 
@@ -31,8 +32,8 @@ export async function resetDatabase(url: string): Promise<void> {
   try { await c.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;'); } finally { await c.end(); }
 }
 
-export async function startApp(cfg: Config): Promise<{ app: App; base: string }> {
-  const app = await buildApp(cfg, { allowLocalRepos: true, reconcile: false });
+export async function startApp(cfg: Config, opts: { model?: ModelClient | null; ownerId?: string } = {}): Promise<{ app: App; base: string }> {
+  const app = await buildApp(cfg, { allowLocalRepos: true, reconcile: false, model: opts.model ?? null, ownerId: opts.ownerId });
   await app.server.listen({ port: 0, host: '127.0.0.1' });
   const addr = app.server.server.address();
   if (!addr || typeof addr === 'string') throw new Error('no address');

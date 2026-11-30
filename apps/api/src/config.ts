@@ -24,6 +24,20 @@ const schema = z.object({
   GRYFYN_SESSION_MAX_SECONDS: z.coerce.number().int().min(60).default(4 * 3600),
   GRYFYN_EXEC_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(3600).default(300),
   GRYFYN_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
+
+  // Agent engine (stage 2). The model credential comes from ANTHROPIC_API_KEY, read by the Anthropic SDK.
+  GRYFYN_AGENT_MODEL: z.string().default('claude-opus-5-5'),
+  GRYFYN_AGENT_EFFORT: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('high'),
+  /** Server-side refusal fallbacks ("default" routing); set to off to disable. */
+  GRYFYN_AGENT_FALLBACKS: z.enum(['on', 'off']).default('on'),
+  GRYFYN_AGENT_COMPACT_AT_TOKENS: z.coerce.number().int().min(50_000).default(150_000),
+  GRYFYN_AGENT_MAX_TURNS: z.coerce.number().int().min(1).max(1000).default(150),
+  GRYFYN_AGENT_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(10_000).default(2_000_000),
+  GRYFYN_AGENT_LEASE_SECONDS: z.coerce.number().int().min(10).max(3600).default(120),
+  /** Start the agent automatically when a new session's workspace is ready. */
+  GRYFYN_AGENT_AUTOSTART: z.enum(['true', 'false']).default('true'),
+  /** Extra shell-command regexes that require human approval, separated by newlines. */
+  GRYFYN_APPROVAL_PATTERNS: z.string().default(''),
 });
 
 export type Config = z.infer<typeof schema>;

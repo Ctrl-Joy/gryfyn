@@ -66,10 +66,32 @@ any active state → stopping → stopped;   errors → failed
 | Stage | Scope | Status |
 |---|---|---|
 | 1 | Session foundation on NAV: lifecycle, isolation, repo transfer, exec, terminal WS, SSE events, pause/resume, deadlines, crash recovery | **Done; 9 e2e tests pass against live NAV** |
-| 2 | GRYFYN agent engine: Anthropic tool-use loop, tools (shell, file read/write/edit, search, git), plan + progress tracking, context management (summarisation, budgets), step/turn/token limits, human messages mid-run, takeover (agent yields, terminal writable) | Next |
+| 2 | GRYFYN agent engine: tool-use loop on the Messages API, tools in the NAV workspace, plan tracking, approvals, human messages mid-run, takeover, stop, limits, lease-based crash resume | **Engine done; 6 engine e2e + 5 unit tests pass. Live-Claude test written, not yet run (needs `ANTHROPIC_API_KEY` in the session)** |
 | 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | |
 | 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions | |
 | 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | |
+
+## Agent engine (stage 2)
+
+`apps/api/src/agent/`. GRYFYN owns its loop (no hosted agent service) because it must persist every turn, run tools
+in NAV, pause for approvals and yield to humans.
+
+- **Model**: Claude Opus 5.5 (`GRYFYN_AGENT_MODEL`), adaptive thinking, effort `high`, streaming. Byte-stable system
+  prompt and tool list with prompt caching; server-side compaction at 150k input tokens; server-side refusal
+  fallbacks (`fallbacks: "default"`, disable with `GRYFYN_AGENT_FALLBACKS=off`).
+- **Tools** (all executed in the session's NAV sandbox, paths confined to `/workspace`): `shell`, `read_file`,
+  `write_file`, `edit_file` (refuses to edit a file not read, or changed since read), `search`; loop-handled
+  `update_plan`, `ask_human`, `finish`. Results are capped at 30k characters.
+- **Transcript**: append-only `agent_messages`, replayed exactly (thinking blocks included) each turn.
+- **Approvals**: shell commands that push, publish, deploy, run containers, reach remote databases, delete outside the
+  workspace or upload data pause the run (`waiting_approval`) until a human approves or denies; a denial is
+  returned to the model as an error. Operators add rules with `GRYFYN_APPROVAL_PATTERNS`.
+- **Human control**: messages are delivered at the next turn boundary; takeover lets the current step finish, then
+  hands the workspace (exec, terminal) to the human; a new message resumes the same conversation; stop aborts now.
+- **Limits**: turns (150), output tokens (2M) per run, the session deadline, per-command timeouts.
+- **Durability**: a run is driven by the process holding its lease (renewed every turn and during long tools); writes
+  are conditional on the lease, and the reconciler resumes runs whose lease expired. A non-idempotent tool that was
+  in flight when a process died is reported to the model as "effect unknown", never re-run.
 
 Details of each external contract: [contracts/NAV.md](contracts/NAV.md), [contracts/MANTIS.md](contracts/MANTIS.md).
 Product research: [research/devin-spec.md](research/devin-spec.md).

@@ -63,6 +63,16 @@ function toSession(r: any): Session {
   };
 }
 
+/** Environment for every workspace. Git identity comes from env because $HOME is a tmpfs lost on pause. */
+export function sandboxEnv(sessionId: string): Record<string, string> {
+  return {
+    GRYFYN_SESSION_ID: sessionId,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_AUTHOR_NAME: 'GRYFYN', GIT_AUTHOR_EMAIL: 'gryfyn@users.noreply.github.com',
+    GIT_COMMITTER_NAME: 'GRYFYN', GIT_COMMITTER_EMAIL: 'gryfyn@users.noreply.github.com',
+  };
+}
+
 export function newSessionId(): string {
   return 'ses_' + randomBytes(10).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '').padEnd(12, '0').slice(0, 16);
 }
@@ -74,6 +84,10 @@ export class SessionService {
   readonly #nav: NavClient;
   readonly #cfg: Config;
   readonly #allowLocalRepos: boolean;
+  /** Called after a session first becomes ready (the agent engine uses it to start work). */
+  onReady: ((id: string) => void) | null = null;
+  /** Called when a session starts stopping (the agent engine aborts its run). */
+  onStopping: ((id: string) => void) | null = null;
   /** In-flight background operations, so tests and shutdown can wait for them. */
   readonly #inflight = new Set<Promise<unknown>>();
 
@@ -171,7 +185,7 @@ export class SessionService {
         plan: this.#cfg.GRYFYN_SANDBOX_PLAN,
         networkAccess: this.#cfg.GRYFYN_SANDBOX_NETWORK,
         ttlSeconds: this.#ttlFor(s.deadlineAt),
-        env: { GRYFYN_SESSION_ID: id, GIT_TERMINAL_PROMPT: '0' },
+        env: sandboxEnv(id),
       });
       await this.#db.query('UPDATE sessions SET sandbox_id = $2, updated_at = now() WHERE id = $1', [id, sb.id]);
       await appendEvent(this.#db, id, 'workspace.created', {
@@ -189,6 +203,7 @@ export class SessionService {
         }
       }
       await this.#transition(id, ['provisioning'], 'ready', { started_at: new Date() });
+      this.onReady?.(id);
     } catch (err) {
       await this.#fail(id, `provisioning failed: ${(err as Error).message}`);
       throw err;
@@ -200,6 +215,16 @@ export class SessionService {
     if (!s || TERMINAL.includes(s.status)) return;
     if (s.sandboxId) await this.#nav.deleteSandbox(s.sandboxId).catch(() => {});
     await this.#transition(id, ACTIVE.concat(['stopping', 'paused']), 'failed', {}, reason.slice(0, 2000)).catch(() => {});
+  }
+
+  // ---- agent hooks ---------------------------------------------------------------------------------------
+
+  /** ready → running when an agent run starts. */
+  markRunning(id: string): Promise<Session> { return this.#transition(id, ['ready'], 'running'); }
+
+  /** running → ready when an agent run ends; a no-op if the session already left running (stopped, failed). */
+  async markIdle(id: string, reason: string | null = null): Promise<void> {
+    await this.#transition(id, ['running'], 'ready', {}, reason).catch((err) => { if (!(err instanceof SessionError)) throw err; });
   }
 
   // ---- exec ------------------------------------------------------------------------------------------------
@@ -268,7 +293,7 @@ export class SessionService {
       const sb = await this.#nav.createSandbox({
         name: `gryfyn-${id}`, snapshotId: s.snapshotId!, plan: this.#cfg.GRYFYN_SANDBOX_PLAN,
         networkAccess: this.#cfg.GRYFYN_SANDBOX_NETWORK, ttlSeconds: this.#ttlFor(s.deadlineAt),
-        env: { GRYFYN_SESSION_ID: id, GIT_TERMINAL_PROMPT: '0' },
+        env: sandboxEnv(id),
       });
       await this.#db.query('UPDATE sessions SET sandbox_id = $2, updated_at = now() WHERE id = $1', [id, sb.id]);
       await appendEvent(this.#db, id, 'workspace.created', { sandboxId: sb.id, fromSnapshotId: s.snapshotId, expiresAt: sb.expiresAt });
@@ -281,6 +306,7 @@ export class SessionService {
   /** Any non-terminal state → stopped. Deletes the sandbox; the snapshot (if any) is kept for audit. */
   async stop(id: string, reason = 'stopped by user'): Promise<Session> {
     await this.#transition(id, ACTIVE.concat(['paused']), 'stopping', {}, reason);
+    this.onStopping?.(id);
     await this.#finishStop(id, reason);
     return this.get(id);
   }

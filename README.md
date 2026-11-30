@@ -3,9 +3,10 @@
 An autonomous cloud software engineer. Give GRYFYN a task and a repository; it works in its own isolated cloud
 workspace on **NAV**, writes and tests the change, has it reviewed by **MANTIS**, and delivers a pull request.
 
-> Status: **stage 1 of 5** — the session foundation is implemented and tested end to end against a live NAV.
-> The agent engine (stage 2), PR delivery with MANTIS review (stage 3), automations (stage 4) and the web UI
-> (stage 5) are next. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> Status: **stages 1–2 of 5.** The session foundation and GRYFYN's own agent engine are implemented and tested end
+> to end against a live NAV (the engine's tests use a scripted model; the live-Claude test needs `ANTHROPIC_API_KEY`).
+> PR delivery with MANTIS review (stage 3), automations (stage 4) and the web UI (stage 5) are next.
+> See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What works today
 - Sessions with a persistent lifecycle: create → provision → ready, pause/resume (snapshot-backed), stop.
@@ -14,6 +15,8 @@ workspace on **NAV**, writes and tests the change, has it reviewed by **MANTIS**
 - Command execution with audit events, an interactive terminal over WebSocket, live event stream over SSE with
   `Last-Event-ID` resume.
 - Hard session deadlines and a reconciler that recovers from crashes and stops overdue work.
+- GRYFYN's agent engine: plans, reads, edits, runs tests and commits inside the workspace; human approval for risky
+  commands; messages mid-run, takeover and stop; turn/token limits; runs resume after a crash.
 
 ## Run it
 
@@ -25,7 +28,7 @@ npm install
 ```
 
 ```bash
-cp .env.example .env    # fill in GRYFYN_DATABASE_URL, GRYFYN_API_TOKEN, NAV_URL, NAV_TOKEN, NAV_WORKSPACE_ID
+cp .env.example .env    # fill in GRYFYN_DATABASE_URL, GRYFYN_API_TOKEN, NAV_*, and ANTHROPIC_API_KEY for the agent
 ```
 
 ```bash
@@ -51,10 +54,16 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 | POST | `/api/v1/sessions/:id/exec` | `{command, cwd?, timeoutSeconds?}` → exit code, stdout, stderr |
 | POST | `/api/v1/sessions/:id/pause` · `/resume` · `/stop` | |
 | POST | `/api/v1/sessions/:id/terminal-ticket` | one-time, 60 s ticket for `WS /api/v1/sessions/:id/terminal?ticket=` |
+| POST | `/api/v1/sessions/:id/messages` | `{body}` → 202 queued for the running agent, or 201 starts a new run |
+| POST | `/api/v1/sessions/:id/agent/start` · `/agent/stop` · `/takeover` | start (autostart off), stop now, take over after the current step |
+| GET | `/api/v1/sessions/:id/runs` · `/plan` · `/transcript` · `/approvals?status=` | |
+| POST | `/api/v1/approvals/:id` | `{decision: approve\|deny, note?}` |
 
 ## Tests
-End-to-end tests run against real NAV sandboxes and real Postgres; nothing is mocked. They are skipped unless the
-NAV and database variables are set.
+End-to-end tests run against real NAV sandboxes, real Postgres and real git. The agent-engine tests replace only the
+model with a scripted test double (`apps/api/test/scripted-model.ts`), so they verify the engine's mechanics, not the
+model; `agent.live.test.ts` runs the real model when `ANTHROPIC_API_KEY` is set. Tests needing NAV are skipped unless
+the NAV and database variables are set.
 
 ```bash
 npm test
