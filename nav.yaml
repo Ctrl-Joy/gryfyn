@@ -79,3 +79,10 @@ services:
       - key: GRYFYN_PIPELINE_POLL_SECONDS
         value: 60
       - fromGroup: gryfyn-pipeline
+
+  # The public landing page (apps/web/public/landing): a static site served by NAV's edge, no build step.
+  # GRYFYN also serves it at /landing/; this gives it its own address (and custom domain, if you add one).
+  - type: static
+    name: gryfyn-landing
+    rootDir: apps/web/public/landing
+    staticPublishPath: .
