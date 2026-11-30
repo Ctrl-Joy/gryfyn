@@ -5,7 +5,7 @@ import { ZodError } from 'zod';
 import { AgentEngine, browserEnabled } from './agent/engine.ts';
 import { AnthropicModel, type ModelClient } from './agent/model.ts';
 import { registerAgentRoutes } from './agent/routes.ts';
-import { HOOKS_PREFIX, registerAutomationRoutes } from './automations/routes.ts';
+import { HOOKS_PREFIX, PIPELINE_PREFIX, registerAutomationRoutes } from './automations/routes.ts';
 import { AutomationService } from './automations/service.ts';
 import type { Config } from './config.ts';
 import type { Forge } from './delivery/forge.ts';
@@ -65,7 +65,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
     : null;
   const delivery = new DeliveryService({ db, nav, sessions, engine, cfg, mantis, allowLocalRepos: opts.allowLocalRepos ?? false, forgeFor: opts.forgeFor });
   engine.setHooks({ onRunEnded: (run) => delivery.onRunEnded(run) });
-  const automations = new AutomationService({ db, cfg, sessions, engine, delivery });
+  const automations = new AutomationService({ db, cfg, sessions, engine, delivery, nav });
   const notify = new NotifyService({ db, cfg, fetch: opts.notifyFetch });
   await notify.init();
   // Every new session event may be worth a notification; ticks coalesce.
@@ -73,6 +73,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 
   const server = Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 });
   const expected = digest(cfg.GRYFYN_API_TOKEN);
+  const pipelineToken = cfg.GRYFYN_PIPELINE_TOKEN ? digest(cfg.GRYFYN_PIPELINE_TOKEN) : null;
 
   server.addHook('onRequest', async (req, reply) => {
     if (req.url === '/api/v1/health') return;
@@ -81,7 +82,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
     // The terminal WebSocket authenticates with a one-time ticket in the upgrade handler instead.
     const h = req.headers.authorization ?? '';
     const token = h.startsWith('Bearer ') ? h.slice(7) : '';
-    if (!token || !timingSafeEqual(digest(token), expected)) {
+    const given = token ? digest(token) : null;
+    // The pipeline's token is scoped to its own routes.
+    if (given && pipelineToken && req.url.startsWith(PIPELINE_PREFIX) && timingSafeEqual(given, pipelineToken)) return;
+    if (!given || !timingSafeEqual(given, expected)) {
       return reply.code(401).send({ error: { code: 'unauthorized', message: 'missing or invalid bearer token' } });
     }
   });

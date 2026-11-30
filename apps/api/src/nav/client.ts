@@ -50,6 +50,15 @@ export class NavError extends Error {
   }
 }
 
+export interface NavWorkflowRun {
+  id: string;
+  task: string;
+  status: 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'canceled';
+  output: unknown;
+  error: string | null;
+  attempts: number;
+}
+
 export class NavClient {
   readonly #base: string;
   readonly #token: string;
@@ -86,6 +95,15 @@ export class NavClient {
   }
 
   getSandbox(id: string): Promise<NavSandbox> { return this.#json('GET', `/sandboxes/${id}`); }
+
+  /** Starts a workflow run; the same idempotency key returns the run it already started. */
+  runWorkflowTask(workflow: string, task: string, input: unknown, idempotencyKey: string): Promise<NavWorkflowRun> {
+    return this.#json('POST', `/workflows/${encodeURIComponent(workflow)}/tasks/${encodeURIComponent(task)}/runs`, { json: { input, idempotencyKey } });
+  }
+
+  async getWorkflowRun(id: string): Promise<NavWorkflowRun> {
+    return (await this.#json<{ run: NavWorkflowRun }>('GET', `/workflow-runs/${encodeURIComponent(id)}`)).run;
+  }
 
   async deleteSandbox(id: string): Promise<void> {
     try { await this.#request('DELETE', `/sandboxes/${id}`); }

@@ -1,0 +1,15 @@
+{
+  "name": "gryfyn-pipeline",
+  "private": true,
+  "version": "0.1.0",
+  "description": "GRYFYN's error-to-PR pipeline, run as a NAV workflow service",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@nav/workflows": "file:./vendor/nav-workflows.tgz"
+  }
+}

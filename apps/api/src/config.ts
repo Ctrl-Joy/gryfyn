@@ -107,6 +107,14 @@ const schema = z.object({
     } catch { ctx.addIssue({ code: 'custom', message: 'must be a JSON object' }); }
     return z.NEVER;
   }),
+  /**
+   * The NAV workflow (id or slug) running GRYFYN's pipeline (apps/pipeline): automations with `pipeline: true`
+   * hand their events to its `error-to-pr` task. Unset: such automations cannot be created.
+   */
+  GRYFYN_PIPELINE_WORKFLOW: z.string().optional().transform((v) => v || undefined),
+  /** Token the pipeline uses to call GRYFYN; it is accepted only on /api/v1/pipeline/*. */
+  GRYFYN_PIPELINE_TOKEN: z.string().optional().transform((v) => v || undefined)
+    .refine((v) => v === undefined || v.length >= 24, 'GRYFYN_PIPELINE_TOKEN must be at least 24 characters'),
   /** Channels every session notifies (JSON array of names); automations add their own. */
   GRYFYN_NOTIFY_DEFAULT: z.string().default('[]').transform((s, ctx) => {
     try { const v = JSON.parse(s); if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v as string[]; } catch { /* below */ }
@@ -114,6 +122,7 @@ const schema = z.object({
     return z.NEVER;
   }),
 }).superRefine((c, ctx) => {
+  if (c.GRYFYN_PIPELINE_WORKFLOW && !c.GRYFYN_PIPELINE_TOKEN) ctx.addIssue({ code: 'custom', path: ['GRYFYN_PIPELINE_TOKEN'], message: 'required with GRYFYN_PIPELINE_WORKFLOW' });
   const missing = c.GRYFYN_NOTIFY_DEFAULT.filter((n) => !(n in c.GRYFYN_NOTIFY_CHANNELS));
   if (missing.length) ctx.addIssue({ code: 'custom', path: ['GRYFYN_NOTIFY_DEFAULT'], message: `unknown channel(s): ${missing.join(', ')}` });
 });

@@ -4,9 +4,9 @@ An autonomous cloud software engineer. Give GRYFYN a task and a repository; it w
 workspace on **NAV**, writes and tests the change, has it reviewed by **MANTIS**, and delivers a pull request.
 
 > Status: **stage 4 of 5, in progress** — sessions, the agent engine, delivery with the MANTIS review loop, browser
-> checks, and now automations (GitHub, Sentry, webhooks, schedules) with Slack/Discord notifications are implemented
-> and tested end to end against a live NAV. Next in stage 4: the error-to-PR pipeline on NAV Workflows, child
-> sessions and PR previews; then the web UI (stage 5). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> checks, automations (GitHub, Sentry, webhooks, schedules) with Slack/Discord notifications, and the error-to-PR
+> pipeline on NAV Workflows are implemented and tested end to end against a live NAV. Next in stage 4: child sessions
+> and PR previews; then the web UI (stage 5). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 GRYFYN is hosted on NAV too: [`nav.yaml`](nav.yaml) deploys the API and its Postgres as a NAV blueprint. No other
 hosting provider is involved.
@@ -43,6 +43,10 @@ hosting provider is involved.
   on it as a message (a comment or CI failure on a GRYFYN pull request reaches the session that opened it); each
   automation has a concurrency cap, an hourly cap and a bounded queue. Event content reaches the agent only as
   fenced, untrusted data, and GitHub triggers ignore public repositories and non-collaborators unless told otherwise.
+- **Error-to-PR pipeline on NAV Workflows** ([apps/pipeline](apps/pipeline)): automations with `pipeline: true`
+  (typically Sentry) hand each event to a NAV workflow run that creates the session, waits for the agent, delivery
+  and MANTIS review with durable sleeps, and reports the outcome. Every step is recorded and retried by NAV, so the
+  run survives GRYFYN restarts and outages without starting a second session or reporting twice.
 - **Notifications** to Slack and Discord: questions, approval requests, failures and delivery outcomes, from an
   outbox that survives restarts and never sends twice.
 
@@ -100,6 +104,7 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 | GET · PATCH · DELETE | `/api/v1/automations/:id` | |
 | GET | `/api/v1/automations/:id/events` | what happened to each event: queued, started, messaged, done, skipped (and why), dropped, failed |
 | POST | `/api/v1/automations/:id/run` · `/rotate-secret` | run now (limits still apply) · new webhook secret |
+| POST · GET · POST | `/api/v1/pipeline/events/:id/session` · `/state` · `/finish` | the pipeline's API; also accepts `GRYFYN_PIPELINE_TOKEN`, which works nowhere else |
 | POST | `/api/v1/hooks/github` · `/hooks/sentry` · `/hooks/automations/:id` | inbound hooks; signed (`X-Hub-Signature-256`, `sentry-hook-signature`) or `Authorization: Bearer <secret>`, no API token |
 
 Trigger examples: `{"type":"github","repo":"acme/app","events":["issues.opened","issue_comment.created","workflow_run.failed"],"labels":["gryfyn"]}`,
@@ -118,7 +123,8 @@ Trigger examples: `{"type":"github","repo":"acme/app","events":["issues.opened",
 3. Set the unsynced variables on the `gryfyn` service: `NAV_URL`, `NAV_TOKEN`, `NAV_WORKSPACE_ID`; for the agent,
    `ANTHROPIC_API_KEY`; for delivery, `GRYFYN_GITHUB_TOKEN`; for review, `GRYFYN_MANTIS_URL` and
    `GRYFYN_MANTIS_TOKEN`; for automations, `GRYFYN_GITHUB_WEBHOOK_SECRET` and/or `GRYFYN_SENTRY_CLIENT_SECRET`, and
-   `GRYFYN_NOTIFY_CHANNELS` for notifications. `GRYFYN_API_TOKEN` is generated; read it from the service's environment.
+   `GRYFYN_NOTIFY_CHANNELS` for notifications. The blueprint also creates the `gryfyn-pipeline` workflow service
+   (apps/pipeline) and a shared, generated `GRYFYN_PIPELINE_TOKEN`; nothing to set for it. `GRYFYN_API_TOKEN` is generated; read it from the service's environment.
 
 > MANTIS currently authenticates API clients only with a browser session (or its dev login), so a deployed GRYFYN
 > cannot call a production MANTIS until MANTIS gains service tokens (see [the MANTIS contract](docs/contracts/MANTIS.md)).
@@ -129,6 +135,8 @@ End-to-end tests run against real NAV sandboxes and real Postgres. The only stan
 suite: a scripted client that returns fixed tool calls, so the engine's mechanics are tested deterministically and
 without API cost. Tests are skipped unless the NAV and database variables are set; the MANTIS review tests also need
 `GRYFYN_TEST_WORKSPACE_IMAGE` for the browser tests, and
+`GRYFYN_TEST_PIPELINE_HOST` for the pipeline test (the address NAV's workflow containers reach this host at, e.g. the
+Docker bridge gateway `172.17.0.1`; NAV builds apps/pipeline from a local git server), and
 `GRYFYN_TEST_MANTIS_URL` (a MANTIS with `MANTIS_AUTH_MODE=dev` and `MANTIS_LOCAL_REPO_ROOTS=/tmp/gryfyn-review-mirror`).
 
 ```bash

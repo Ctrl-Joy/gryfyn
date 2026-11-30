@@ -35,9 +35,9 @@ export async function resetDatabase(url: string): Promise<void> {
 }
 
 /** Starts the API on a random port. No model unless one is passed, so tests never call a real model by accident. */
-export async function startApp(cfg: Config, opts: BuildOptions = {}): Promise<{ app: App; base: string }> {
+export async function startApp(cfg: Config, opts: BuildOptions = {}, listen: { host?: string; port?: number } = {}): Promise<{ app: App; base: string }> {
   const app = await buildApp(cfg, { allowLocalRepos: true, reconcile: false, model: null, ...opts });
-  await app.server.listen({ port: 0, host: '127.0.0.1' });
+  await app.server.listen({ port: listen.port ?? 0, host: listen.host ?? '127.0.0.1' });
   const addr = app.server.server.address();
   if (!addr || typeof addr === 'string') throw new Error('no address');
   return { app, base: `http://127.0.0.1:${addr.port}` };

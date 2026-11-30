@@ -159,6 +159,30 @@ tick: due schedules fire · started events whose agent and delivery are finished
 - **Done.** A started event is done when its session's agent has stopped and its delivery has settled; then the
   session is paused if its PR is ready or nothing changed (`GRYFYN_AUTOMATION_PAUSE_DONE`), freeing the sandbox.
 
+### Error-to-PR pipeline on NAV Workflows
+
+`apps/pipeline` is a NAV workflow service (NAV's Workflows SDK, vendored as NAV's docs recommend; no other
+dependencies, so its build needs no package registry). An automation with `pipeline: true` keeps GRYFYN's ingress,
+dedupe and limits, but at dispatch hands the event to the workflow's `error-to-pr` task instead of creating the
+session itself, with idempotency key `gryfyn-event-<id>`:
+
+```
+error-to-pr:  gryfyn-session ─► ( gryfyn-state ─► sleep )* until settled ─► gryfyn-finish
+               POST …/session      GET …/state     durable    POST …/finish {status, reason}
+```
+
+- **Checkpoints.** Each step is a subtask whose result NAV records; the parent only branches on recorded results,
+  so a resumed or retried run replays deterministically and never repeats a finished step. Steps retry with
+  backoff (6×, up to 2 min apart), which covers GRYFYN restarts and short outages; client errors are final.
+- **GRYFYN's side** (`/api/v1/pipeline/events/:id/…`): `session` creates the event's session once (row lock;
+  repeats return it); `state` applies the same assessment as GRYFYN's own completion check (agent stopped, delivery
+  settled); `finish` records the outcome, preferring GRYFYN's own assessment, and pauses the session when its PR is
+  ready. The pipeline authenticates with `GRYFYN_PIPELINE_TOKEN`, which is refused on every other route.
+- **Configuration only from the service's environment** (`GRYFYN_URL`, the token, the poll interval): run input is
+  chosen by whoever starts a run, so a URL from it could send the token elsewhere.
+- **Limits.** 490 checks (NAV allows 1000 recorded steps per run); then the run reports a failure. The reconciler
+  marks an event failed if its run ends without reporting.
+
 **Notifications** (`notify/service.ts`) are an outbox over `session_events`: moving the cursor and writing one row
 per (event, channel) happen in one transaction; rows are claimed with `SKIP LOCKED`, sent to Slack/Discord incoming
 webhooks, and retried with backoff (6 attempts). Questions, approval requests, failures, blocked runs and delivery
@@ -178,7 +202,7 @@ NAV's `PORT`, health-checks on `/api/v1/health`, and creates agent workspaces as
 | 1 | Session foundation on NAV: lifecycle, isolation, repo transfer, exec, terminal WS, SSE events, pause/resume, deadlines, crash recovery | **Done; 9 e2e tests pass against live NAV** |
 | 2 | GRYFYN agent engine: Claude tool-use loop, tools (shell, file read/write/edit, search, plan, ask human, finish), plan tracking, context compaction, turn/token limits, approvals, human messages mid-run, takeover, crash-safe resume; GRYFYN deployable on NAV (`nav.yaml`) | **Done; 7 e2e tests pass against live NAV (scripted model)** |
 | 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | **Done: delivery + review loop (5 e2e tests, live NAV + MANTIS); workspace image (non-root) + browser tool (3 e2e tests).** PR previews on NAV move to stage 4. |
-| 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions; PR previews on NAV | **In progress: automations (GitHub, Sentry, webhooks, schedules) and notifications done (5 e2e + 15 unit tests). Next: NAV Workflows pipeline, child sessions, PR previews.** Approvals for sensitive actions exist since stage 2 and now notify. |
+| 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions; PR previews on NAV | **In progress: automations (GitHub, Sentry, webhooks, schedules) and notifications done (5 e2e + 15 unit tests); error-to-PR pipeline on NAV Workflows done (2 e2e on real NAV Workflows + 6 unit tests). Next: child sessions, PR previews.** Approvals for sensitive actions exist since stage 2 and now notify. |
 | 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | |
 
 Details of each external contract: [contracts/NAV.md](contracts/NAV.md), [contracts/MANTIS.md](contracts/MANTIS.md).

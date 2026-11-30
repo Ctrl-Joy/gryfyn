@@ -1,6 +1,13 @@
 # Deploy GRYFYN on NAV: `POST /workspaces/:ws/blueprints {name, repoUrl, branch}` (or Dashboard → Blueprints).
 # GRYFYN then runs on NAV, keeps its state in a NAV-managed Postgres, and creates its agent workspaces as NAV
 # sandboxes in the workspace named by NAV_WORKSPACE_ID. Nothing here depends on another hosting provider.
+# A token GRYFYN and its pipeline share, generated once by NAV.
+envVarGroups:
+  - name: gryfyn-pipeline
+    envVars:
+      - key: GRYFYN_PIPELINE_TOKEN
+        generateValue: true
+
 databases:
   - name: gryfyn-db
     databaseName: gryfyn
@@ -53,3 +60,19 @@ services:
       # Notifications: {"ops": {"type": "slack", "url": "<incoming webhook URL>"}}; the URLs are secrets.
       - key: GRYFYN_NOTIFY_CHANNELS
         sync: false
+      # The error-to-PR pipeline below; automations with `pipeline: true` hand their events to it.
+      - key: GRYFYN_PIPELINE_WORKFLOW
+        value: gryfyn-pipeline
+      - fromGroup: gryfyn-pipeline
+
+  # GRYFYN's error-to-PR pipeline on NAV Workflows (apps/pipeline): drives each event through session, agent,
+  # delivery and review with recorded, retried steps, and reports the outcome back to GRYFYN.
+  - type: workflow
+    name: gryfyn-pipeline
+    rootDir: apps/pipeline
+    envVars:
+      - key: GRYFYN_URL
+        fromService: { name: gryfyn, property: hostport }
+      - key: GRYFYN_PIPELINE_POLL_SECONDS
+        value: 60
+      - fromGroup: gryfyn-pipeline

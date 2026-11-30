@@ -3,11 +3,14 @@
 // Hooks read the raw body, because signatures are computed over the exact bytes. Each answers 202 with what
 // happened to the event per automation, and never says whether an automation id exists to an unsigned caller.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
 import type { Config } from '../config.ts';
 import type { AutomationService } from './service.ts';
 import { normalizeGithub, normalizeSentry, normalizeWebhook, verifyGithubSignature, verifySentrySignature, type GithubTrigger, type SentryTrigger } from './triggers.ts';
 
 export const HOOKS_PREFIX = '/api/v1/hooks/';
+/** Routes the pipeline's token may call (it is refused everywhere else). */
+export const PIPELINE_PREFIX = '/api/v1/pipeline/';
 
 type P = { Params: { id: string } };
 const header = (req: FastifyRequest, k: string) => { const v = req.headers[k]; return Array.isArray(v) ? v[0] : v; };
@@ -26,6 +29,12 @@ export function registerAutomationRoutes(app: FastifyInstance, deps: { automatio
     ({ items: await automations.events(req.params.id, Number(req.query.limit ?? 50) || 50) }));
   app.post<P>('/api/v1/automations/:id/run', async (req, reply) => reply.code(202).send({ event: await automations.runNow(req.params.id) }));
   app.post<P>('/api/v1/automations/:id/rotate-secret', async (req) => ({ secret: await automations.rotateSecret(req.params.id) }));
+
+  // The error-to-PR pipeline (apps/pipeline): create the session, poll its state, report the end.
+  const finishBody = z.object({ status: z.enum(['done', 'failed']), reason: z.string().min(1).max(1000) }).strict();
+  app.post<P>(`${PIPELINE_PREFIX}events/:id/session`, async (req) => automations.pipelineSession(req.params.id));
+  app.get<P>(`${PIPELINE_PREFIX}events/:id/state`, async (req) => automations.pipelineState(req.params.id));
+  app.post<P>(`${PIPELINE_PREFIX}events/:id/finish`, async (req) => ({ event: await automations.pipelineFinish(req.params.id, finishBody.parse(req.body)) }));
 
   app.register(async (hooks) => {
     // Raw bytes for every content type: the signature is over them.
