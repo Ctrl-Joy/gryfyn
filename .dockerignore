@@ -1,0 +1,9 @@
+node_modules
+.git
+.gryfyn
+.env
+.env.*
+!.env.example
+docs
+apps/api/test
+*.log
