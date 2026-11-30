@@ -18,7 +18,12 @@ workspace on **NAV**, writes and tests the change, has it reviewed by **MANTIS**
 - GRYFYN's agent engine: plans, reads, edits, runs tests and commits inside the workspace; human approval for risky
   commands; messages mid-run, takeover and stop; turn/token limits; runs resume after a crash.
 
-## Run it
+## Deploy on NAV
+
+GRYFYN is hosted on NAV (`Dockerfile` + `nav.yaml` blueprint with NAV-managed Postgres) and uses NAV for its agent
+workspaces. Step by step: [docs/deploy-nav.md](docs/deploy-nav.md).
+
+## Run it locally
 
 Requirements: Node 24+, PostgreSQL, and a NAV control plane running with `NAV_DRIVER=docker` and
 `NAV_SANDBOX_IMAGES=node:22-bookworm` (see [docs/contracts/NAV.md](docs/contracts/NAV.md)).

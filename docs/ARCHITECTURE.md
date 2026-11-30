@@ -67,6 +67,7 @@ any active state → stopping → stopped;   errors → failed
 |---|---|---|
 | 1 | Session foundation on NAV: lifecycle, isolation, repo transfer, exec, terminal WS, SSE events, pause/resume, deadlines, crash recovery | **Done; 9 e2e tests pass against live NAV** |
 | 2 | GRYFYN agent engine: tool-use loop on the Messages API, tools in the NAV workspace, plan tracking, approvals, human messages mid-run, takeover, stop, limits, lease-based crash resume | **Engine done; 6 engine e2e + 5 unit tests pass. Live-Claude test written, not yet run (needs `ANTHROPIC_API_KEY` in the session)** |
+| — | Hosting on NAV: `Dockerfile`, `nav.yaml` (web service + NAV Postgres + disk) — [deploy-nav.md](deploy-nav.md) | **Done**: blueprint validates and syncs, NAV builds the image and creates the DB; the NAV-built image runs a full session against NAV Postgres and NAV Sandboxes. NAV starting the container was not verifiable on the test host (file-limit issue, see the guide). |
 | 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | |
 | 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions | |
 | 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | |
