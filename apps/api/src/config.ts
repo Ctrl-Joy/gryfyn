@@ -147,8 +147,11 @@ const schema = z.object({
 export type Config = z.infer<typeof schema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  // An empty variable counts as unset: deploy platforms (a NAV blueprint's unsynced variables) create them empty,
+  // and "" is never a meaningful value here (it would fail JSON settings and URLs instead of taking the default).
+  const set = Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined && v.trim() !== ''));
   // Platforms such as NAV tell a web service which port to listen on with PORT.
-  const parsed = schema.safeParse({ ...env, GRYFYN_PORT: env.GRYFYN_PORT || env.PORT || undefined });
+  const parsed = schema.safeParse({ ...set, GRYFYN_PORT: set.GRYFYN_PORT || set.PORT || undefined });
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`invalid configuration: ${issues}`);

@@ -35,3 +35,16 @@ test('preview services are matched by repository URL or GitHub owner/name', () =
   assert.equal(previewServiceFor(map, 'https://github.com/acme/other.git'), null);
   assert.equal(previewServiceFor(map, null), null);
 });
+
+test('empty environment variables count as unset (a NAV blueprint creates unsynced ones empty)', async () => {
+  const { loadConfig } = await import('../src/config.ts');
+  const cfg = loadConfig({
+    GRYFYN_DATABASE_URL: 'postgres://x', GRYFYN_API_TOKEN: 't'.repeat(24), NAV_URL: 'https://nav.example', NAV_TOKEN: 'nav_x', NAV_WORKSPACE_ID: 'ws_x',
+    GRYFYN_PREVIEW_SERVICES: '', GRYFYN_NOTIFY_CHANNELS: '', GRYFYN_NOTIFY_DEFAULT: ' ', ANTHROPIC_API_KEY: '', GRYFYN_MANTIS_URL: '', PORT: '10000',
+  });
+  assert.deepEqual(cfg.GRYFYN_PREVIEW_SERVICES, {});
+  assert.deepEqual(cfg.GRYFYN_NOTIFY_CHANNELS, {});
+  assert.deepEqual(cfg.GRYFYN_NOTIFY_DEFAULT, []);
+  assert.equal(cfg.ANTHROPIC_API_KEY, undefined);
+  assert.equal(cfg.GRYFYN_PORT, 10000);
+});
