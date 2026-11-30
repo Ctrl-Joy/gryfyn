@@ -6,9 +6,9 @@
 // Env: the stage 1 variables, plus GRYFYN_TEST_PIPELINE_HOST: the address NAV's workflow containers reach this host
 // at (the Docker bridge gateway, e.g. 172.17.0.1). GRYFYN listens only on that address during the test.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -17,44 +17,12 @@ import type { App } from '../src/app.ts';
 import type { Automation, AutomationEvent } from '../src/automations/service.ts';
 import type { Config } from '../src/config.ts';
 import { ScriptedModel, toolUse } from './scripted-model.ts';
-import { api, makeFixtureRepo, resetDatabase, startApp, testConfig, waitFor } from './helpers.ts';
+import { api, gitServer, makeFixtureRepo, resetDatabase, startApp, testConfig, waitFor } from './helpers.ts';
 
 const host = process.env.GRYFYN_TEST_PIPELINE_HOST;
 const enabled = !!(process.env.NAV_TOKEN && process.env.GRYFYN_DATABASE_URL && host);
 const PIPELINE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../pipeline');
 const TOKEN = 'pipeline-token-' + 'p'.repeat(24);
-
-/** A read-only git smart-HTTP server (git http-backend) for one directory of bare repositories, on loopback. */
-function gitServer(root: string): Promise<{ server: Server; url: string }> {
-  const server = createServer((req, res) => {
-    const u = new URL(req.url ?? '/', 'http://x');
-    if (req.method !== 'GET' && !(req.method === 'POST' && u.pathname.endsWith('/git-upload-pack'))) { res.writeHead(403).end(); return; }
-    const cgi = spawn('git', ['http-backend'], { env: {
-      ...process.env, GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: '1', PATH_INFO: u.pathname, QUERY_STRING: u.search.slice(1),
-      REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers['content-type'] ?? '', REMOTE_ADDR: '127.0.0.1',
-    } });
-    req.pipe(cgi.stdin);
-    let head = Buffer.alloc(0), sent = false;
-    cgi.stdout.on('data', (chunk: Buffer) => {
-      if (sent) { res.write(chunk); return; }
-      head = Buffer.concat([head, chunk]);
-      const i = head.indexOf('\r\n\r\n');
-      if (i < 0) return;
-      const headers: Record<string, string> = {};
-      let status = 200;
-      for (const line of head.subarray(0, i).toString().split('\r\n')) {
-        const [k, ...v] = line.split(':');
-        if (k.toLowerCase() === 'status') status = Number(v.join(':').trim().split(' ')[0]);
-        else headers[k] = v.join(':').trim();
-      }
-      res.writeHead(status, headers);
-      res.write(head.subarray(i + 4));
-      sent = true;
-    });
-    cgi.on('close', () => res.end());
-  });
-  return new Promise((r) => server.listen(0, '127.0.0.1', () => r({ server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}` })));
-}
 
 describe('stage 4: error-to-PR pipeline on NAV Workflows', { skip: !enabled && 'set NAV_*, GRYFYN_DATABASE_URL and GRYFYN_TEST_PIPELINE_HOST to run', timeout: 40 * 60_000 }, () => {
   let git: { server: Server; url: string };

@@ -3,10 +3,10 @@
 An autonomous cloud software engineer. Give GRYFYN a task and a repository; it works in its own isolated cloud
 workspace on **NAV**, writes and tests the change, has it reviewed by **MANTIS**, and delivers a pull request.
 
-> Status: **stage 4 of 5, in progress** — sessions, the agent engine, delivery with the MANTIS review loop, browser
-> checks, automations (GitHub, Sentry, webhooks, schedules) with Slack/Discord notifications, and the error-to-PR
-> pipeline on NAV Workflows are implemented and tested end to end against a live NAV. Next in stage 4: child sessions
-> and PR previews; then the web UI (stage 5). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> Status: **stage 4 of 5, done** — sessions, the agent engine, delivery with the MANTIS review loop, browser checks,
+> automations (GitHub, Sentry, webhooks, schedules) with Slack/Discord notifications, the error-to-PR pipeline on NAV
+> Workflows, parallel child sessions and PR previews on NAV are implemented and tested end to end against a live
+> NAV. Next: the web UI (stage 5). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 GRYFYN is hosted on NAV too: [`nav.yaml`](nav.yaml) deploys the API and its Postgres as a NAV blueprint. No other
 hosting provider is involved.
@@ -47,6 +47,14 @@ hosting provider is involved.
   (typically Sentry) hand each event to a NAV workflow run that creates the session, waits for the agent, delivery
   and MANTIS review with durable sleeps, and reports the outcome. Every step is recorded and retried by NAV, so the
   run survives GRYFYN restarts and outages without starting a second session or reporting twice.
+- **Child sessions**: for a large task the agent can split work between parallel child sessions (`spawn_session`),
+  each its own agent in its own NAV workspace, wait for them, answer their questions, and collect each child's
+  commits into its own repository as a branch (`collect_session`, a verified git bundle; no network in either
+  workspace), then merge and verify. Children never open pull requests, cannot start children, and stop with their
+  parent; at most `GRYFYN_MAX_CHILDREN` (default 4) at a time.
+- **PR previews on NAV**: for a repository NAV deploys (`GRYFYN_PREVIEW_SERVICES`), every delivered branch is
+  deployed as a NAV preview of that service, and later rounds redeploy the same preview with the new head. GRYFYN
+  reports when the preview is live (NAV's health check passed) or failed, in the delivery and as a notification.
 - **Notifications** to Slack and Discord: questions, approval requests, failures and delivery outcomes, from an
   outbox that survives restarts and never sends twice.
 
@@ -97,7 +105,7 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 | POST | `/api/v1/sessions/:id/takeover` | agent stops at the next boundary and hands the workspace to you |
 | POST | `/api/v1/sessions/:id/agent/stop` | end the agent's run; the session stays up |
 | POST | `/api/v1/sessions/:id/approvals/:approvalId` | `{decision: approve\|deny, note?, by?}` |
-| GET | `/api/v1/sessions/:id/delivery` | `{delivery}`: status, round, branch, head, pull request, latest MANTIS review |
+| GET | `/api/v1/sessions/:id/delivery` | `{delivery}`: status, round, branch, head, pull request, latest MANTIS review, preview |
 | POST | `/api/v1/sessions/:id/deliver` | deliver now (e.g. after you committed in the terminal) → 202 |
 | GET | `/api/v1/sessions/:id/files?path=` | download a file from `/workspace` (screenshots, logs), served as data |
 | GET · POST | `/api/v1/automations` | list · create `{name, trigger, prompt, repoUrl?, repoRef?, notify?, maxConcurrent?, maxRunsPerHour?, queueDepth?}` → `{automation, secret}` (a webhook's secret is shown once) |

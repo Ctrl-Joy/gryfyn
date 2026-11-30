@@ -20,6 +20,7 @@ import type { NavClient } from '../nav/client.ts';
 import { appendEvent } from '../sessions/events.ts';
 import { SessionError, type Session, type SessionService } from '../sessions/service.ts';
 import { GitHubForge, LocalForge, parseGitHubUrl, type Forge } from './forge.ts';
+import type { PreviewService } from './preview.ts';
 import { DeliveryError, HostRepo, exportFromSandbox } from './git.ts';
 import { SEVERITY_RANK, type MantisClient, type MantisFinding, type MantisReview, type Severity } from './mantis.ts';
 
@@ -58,6 +59,8 @@ export interface Delivery {
   mantis: { repoId: string | null; pullId: string | null; reviewId: string | null };
   review: ReviewOutcome | null;
   summary: string | null;
+  /** The branch deployed as a preview of the repository's NAV service (GRYFYN_PREVIEW_SERVICES). */
+  preview: { status: 'deploying' | 'live' | 'failed'; url: string | null; serviceId: string | null; head: string | null; detail: string | null } | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -70,7 +73,9 @@ function toDelivery(r: any): Delivery {
     changedFiles: r.changed_files, protectedChanges: r.protected_changes,
     pullRequest: r.pr_draft === null ? null : { number: r.pr_number, url: r.pr_url, draft: r.pr_draft },
     mantis: { repoId: r.mantis_repo_id, pullId: r.mantis_pull_id, reviewId: r.mantis_review_id },
-    review: r.review, summary: r.summary, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
+    review: r.review, summary: r.summary,
+    preview: r.preview_status ? { status: r.preview_status, url: r.preview_url, serviceId: r.preview_service_id, head: r.preview_head, detail: r.preview_detail } : null,
+    createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
   };
 }
 
@@ -130,6 +135,7 @@ export interface DeliveryDeps {
   allowLocalRepos: boolean;
   /** Overrides the GitHub forge (tests). */
   forgeFor?: (s: Session) => Forge | null;
+  previews?: PreviewService | null;
 }
 
 export class DeliveryService {
@@ -152,7 +158,11 @@ export class DeliveryService {
   onRunEnded(run: AgentRun): void {
     if (!this.#d.cfg.GRYFYN_AUTO_DELIVER) return;
     if (run.status !== 'completed' || run.stopReason !== 'finished') return;
-    this.#background(this.deliver(run.sessionId, { summary: run.summary }).catch(() => {}));
+    // Child sessions never open pull requests: their parent collects their commits.
+    this.#background((async () => {
+      if ((await this.#d.sessions.get(run.sessionId)).parentId) return;
+      await this.deliver(run.sessionId, { summary: run.summary });
+    })().catch(() => {}));
   }
 
   async get(sessionId: string): Promise<Delivery | null> {
@@ -250,6 +260,8 @@ export class DeliveryService {
       } else if (d.pullRequest.number !== null) {
         await forge.updatePullRequest(d.pullRequest.number, { body: body(null, null) });
       }
+      // Preview of the pushed head (never fails the delivery; its status is followed by the reconciler).
+      await this.#d.previews?.request(sessionId, s.repoUrl);
 
       // 4. Review.
       const mantis = this.#d.mantis;

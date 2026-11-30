@@ -57,6 +57,20 @@ const schema = z.object({
    * GRYFYN_SANDBOX_IMAGE is that image.
    */
   GRYFYN_BROWSER_TOOL: z.enum(['auto', '0', '1']).default('auto'),
+  /**
+   * PR previews: JSON {"<repository>": "<NAV service id>"}, the repository as owner/name (GitHub) or its URL.
+   * Each delivered branch of that repository is deployed as a preview of the service; GRYFYN reports when it is live.
+   */
+  GRYFYN_PREVIEW_SERVICES: z.string().default('{}').transform((s, ctx) => {
+    try {
+      const v = JSON.parse(s);
+      if (v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string' && x)) return v as Record<string, string>;
+    } catch { /* below */ }
+    ctx.addIssue({ code: 'custom', message: 'must be a JSON object of repository → NAV service' });
+    return z.NEVER;
+  }),
+  /** Child sessions an agent may run at once (0: no child-session tools). Children cannot start children. */
+  GRYFYN_MAX_CHILDREN: z.coerce.number().int().min(0).max(20).default(4),
 
   // ---- delivery and review (stage 3) ----
   /**

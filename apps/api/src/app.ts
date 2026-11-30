@@ -12,6 +12,7 @@ import type { Forge } from './delivery/forge.ts';
 import { MantisClient } from './delivery/mantis.ts';
 import { registerDeliveryRoutes } from './delivery/routes.ts';
 import { DeliveryService } from './delivery/service.ts';
+import { PreviewService } from './delivery/preview.ts';
 import { createDb, migrate, type Db } from './db.ts';
 import { NavClient, NavError } from './nav/client.ts';
 import { NotifyService } from './notify/service.ts';
@@ -29,6 +30,7 @@ export interface App {
   delivery: DeliveryService;
   automations: AutomationService;
   notify: NotifyService;
+  previews: PreviewService;
   close(): Promise<void>;
 }
 
@@ -56,14 +58,15 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
   await bus.start();
   const sessions = new SessionService({ db, nav, cfg, allowLocalRepos: opts.allowLocalRepos });
   const model = opts.model !== undefined ? opts.model : cfg.ANTHROPIC_API_KEY
-    ? new AnthropicModel({ model: cfg.GRYFYN_MODEL, effort: cfg.GRYFYN_EFFORT, fallbacks: cfg.GRYFYN_MODEL_FALLBACKS, compactAtTokens: cfg.GRYFYN_COMPACT_AT_TOKENS, browser: browserEnabled(cfg) })
+    ? new AnthropicModel({ model: cfg.GRYFYN_MODEL, effort: cfg.GRYFYN_EFFORT, fallbacks: cfg.GRYFYN_MODEL_FALLBACKS, compactAtTokens: cfg.GRYFYN_COMPACT_AT_TOKENS, browser: browserEnabled(cfg), children: cfg.GRYFYN_MAX_CHILDREN > 0 })
     : null;
   const engine = new AgentEngine({ db, nav, sessions, cfg, model, ...opts.engine });
   sessions.setHooks({ onReady: (id) => engine.kick(id), onStopping: (id) => engine.onSessionStopping(id) });
   const mantis = cfg.GRYFYN_MANTIS_URL
     ? new MantisClient({ url: cfg.GRYFYN_MANTIS_URL, token: cfg.GRYFYN_MANTIS_TOKEN, devLogin: cfg.GRYFYN_MANTIS_DEV_LOGIN })
     : null;
-  const delivery = new DeliveryService({ db, nav, sessions, engine, cfg, mantis, allowLocalRepos: opts.allowLocalRepos ?? false, forgeFor: opts.forgeFor });
+  const previews = new PreviewService({ db, nav, cfg });
+  const delivery = new DeliveryService({ db, nav, sessions, engine, cfg, mantis, allowLocalRepos: opts.allowLocalRepos ?? false, forgeFor: opts.forgeFor, previews });
   engine.setHooks({ onRunEnded: (run) => delivery.onRunEnded(run) });
   const automations = new AutomationService({ db, cfg, sessions, engine, delivery, nav });
   const notify = new NotifyService({ db, cfg, fetch: opts.notifyFetch });
@@ -116,14 +119,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 
   let timer: NodeJS.Timeout | undefined;
   if (opts.reconcile ?? true) {
-    const tick = async () => { await sessions.reconcile(); await engine.reconcile(); await delivery.reconcile(); await automations.tick(); await notify.tick(); };
+    const tick = async () => { await sessions.reconcile(); await engine.reconcile(); await delivery.reconcile(); await previews.tick(); await automations.tick(); await notify.tick(); };
     await tick();
     timer = setInterval(() => { tick().catch((e) => server.log.error(e)); }, cfg.GRYFYN_RECONCILE_INTERVAL_MS);
     timer.unref();
   }
 
   return {
-    server, db, sessions, bus, nav, engine, delivery, automations, notify,
+    server, db, sessions, bus, nav, engine, delivery, automations, notify, previews,
     async close() {
       clearInterval(timer);
       // In-flight model calls are abandoned; their runs keep their lease state and resume in the next process.

@@ -43,3 +43,20 @@ export const blocksOf = (m: MessageParam) => (Array.isArray(m.content) ? m.conte
 export const resultsOf = (m: MessageParam) => blocksOf(m).filter((b) => b.type === 'tool_result') as { tool_use_id: string; content: string; is_error?: boolean }[];
 export const textsOf = (m: MessageParam) => blocksOf(m).filter((b) => b.type === 'text').map((b) => b.text as string);
 
+
+/**
+ * Several scripted agents behind one model: each call goes to the script whose marker appears in the session's
+ * first message (its task), so parallel sessions each follow their own script.
+ */
+export class RoutedModel implements ModelClient {
+  readonly model = 'scripted';
+  #routes: [string, ScriptedModel][];
+  constructor(routes: Record<string, Step[]>) { this.#routes = Object.entries(routes).map(([k, s]) => [k, new ScriptedModel(s)]); }
+  isTransient() { return false; }
+  async createMessage(messages: MessageParam[], signal: AbortSignal): Promise<Message> {
+    const first = JSON.stringify(messages[0]?.content ?? '');
+    const hit = this.#routes.find(([marker]) => first.includes(marker));
+    if (!hit) throw new Error(`routed model: no script for ${first.slice(0, 200)}`);
+    return hit[1].createMessage(messages, signal);
+  }
+}

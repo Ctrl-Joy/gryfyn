@@ -50,6 +50,9 @@ export class NavError extends Error {
   }
 }
 
+export interface NavService { id: string; slug: string; name: string; status: string; url: string | null }
+export interface NavDeploy { id: string; serviceId: string; status: string; commitSha: string | null; error: string | null }
+
 export interface NavWorkflowRun {
   id: string;
   task: string;
@@ -95,6 +98,17 @@ export class NavClient {
   }
 
   getSandbox(id: string): Promise<NavSandbox> { return this.#json('GET', `/sandboxes/${id}`); }
+
+  /** A preview of a Git-backed service for a branch (idempotent per PR number) and its first deploy. */
+  createPreview(serviceId: string, input: { branch: string; prNumber?: number }): Promise<{ service: NavService; deploy: NavDeploy | null }> {
+    return this.#json('POST', `/services/${encodeURIComponent(serviceId)}/previews`, { json: input });
+  }
+
+  deployService(serviceId: string, input: { commitSha?: string }): Promise<NavDeploy> {
+    return this.#json('POST', `/services/${encodeURIComponent(serviceId)}/deploys`, { json: input });
+  }
+
+  getDeploy(id: string): Promise<NavDeploy> { return this.#json('GET', `/deploys/${encodeURIComponent(id)}`); }
 
   /** Starts a workflow run; the same idempotency key returns the run it already started. */
   runWorkflowTask(workflow: string, task: string, input: unknown, idempotencyKey: string): Promise<NavWorkflowRun> {

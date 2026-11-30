@@ -14,6 +14,7 @@
 import { randomBytes } from 'node:crypto';
 import type Anthropic from '@anthropic-ai/sdk';
 import type pg from 'pg';
+import { z } from 'zod';
 import type { Config } from '../config.ts';
 import type { Db } from '../db.ts';
 import { SANDBOX_REPO_DIR } from '../git/transfer.ts';
@@ -24,6 +25,7 @@ import { isTransientModelError, type Message, type MessageParam, type ModelClien
 import { ApprovalPolicy, DEFAULT_RULES } from './policy.ts';
 import { firstUserMessage } from './prompt.ts';
 import { IDEMPOTENT_TOOLS, inputSchemas, runSandboxTool, type ToolContext, type ToolImage, type ToolName } from './tools.ts';
+import { ChildSessions, IDEMPOTENT_CHILD_TOOLS, isChildTool } from './children.ts';
 
 /** Whether this deployment offers the browser tool (it needs the GRYFYN workspace image). */
 export function browserEnabled(cfg: Config): boolean {
@@ -134,6 +136,7 @@ export class AgentEngine {
   readonly #cfg: Config;
   readonly #model: ModelClient | null;
   readonly #policy: ApprovalPolicy;
+  readonly #children: ChildSessions;
   readonly #instanceId: string;
   readonly #leaseMs: number;
   readonly #retryDelaysMs: number[];
@@ -152,6 +155,10 @@ export class AgentEngine {
     this.#cfg = deps.cfg;
     this.#model = deps.model;
     this.#policy = deps.policy ?? new ApprovalPolicy(DEFAULT_RULES, deps.cfg.GRYFYN_APPROVAL_PATTERNS);
+    this.#children = new ChildSessions({
+      db: deps.db, nav: deps.nav, sessions: deps.sessions, cfg: deps.cfg,
+      postMessage: (id, author, body) => this.postMessage(id, author, body), agentAvailable: () => this.available,
+    });
     this.#instanceId = deps.instanceId ?? `gryfyn-${process.pid}-${randomBytes(4).toString('hex')}`;
     this.#leaseMs = deps.leaseMs ?? 60_000;
     this.#retryDelaysMs = deps.retryDelaysMs ?? [2_000, 10_000, 30_000];
@@ -343,6 +350,7 @@ export class AgentEngine {
     const ctx: ToolContext = {
       nav: this.#nav, sandboxId: session.sandboxId, baseDir: session.repoUrl ? SANDBOX_REPO_DIR : '/workspace',
       execTimeoutSeconds: this.#cfg.GRYFYN_EXEC_TIMEOUT_SECONDS, seen: new Map(), browser: browserEnabled(this.#cfg),
+      abortSignal: () => entry.controller.signal,
     };
 
     for (;;) {
@@ -435,6 +443,21 @@ export class AgentEngine {
         results.push(toolResult(tu.id, rich, isError));
       };
 
+      if (isChildTool(tu.name) && this.#cfg.GRYFYN_MAX_CHILDREN > 0) {
+        // GRYFYN-side tools: no sandbox command runs, so no approval applies.
+        if (rec?.status === 'started' && !IDEMPOTENT_CHILD_TOOLS.has(tu.name)) {
+          await done('This tool call was interrupted by a GRYFYN restart and its outcome is unknown. Check with list_sessions before retrying it.', true);
+          continue;
+        }
+        await this.#saveToolCall(sessionId, run.id, tu, 'started', null, false);
+        await appendEvent(this.#db, sessionId, 'agent.tool.started', { runId: run.id, toolUseId: tu.id, tool: tu.name, input: tu.input });
+        const out = await this.#children.run(tu.name, tu.input, { sessionId, toolUseId: tu.id, signal: ctx.abortSignal?.() })
+          .catch((err) => ({ content: err instanceof z.ZodError ? `invalid input: ${err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}` : (err as Error).message, isError: true }));
+        await done(out.content, out.isError ?? false);
+        await appendEvent(this.#db, sessionId, 'agent.tool.finished', {
+          runId: run.id, toolUseId: tu.id, tool: tu.name, isError: out.isError ?? false, output: out.content, ...('meta' in out && out.meta ? { meta: out.meta } : {}) });
+        continue;
+      }
       if (!(tu.name in inputSchemas)) { await done(`unknown tool ${tu.name}`, true); continue; }
       const name = tu.name as ToolName;
 

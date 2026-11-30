@@ -1,6 +1,7 @@
 // Shared setup for end-to-end tests. These run against a real NAV control plane and real Postgres: nothing is
 // mocked. Required env (see .env.example): GRYFYN_DATABASE_URL, NAV_URL, NAV_TOKEN, NAV_WORKSPACE_ID.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -92,3 +93,36 @@ export async function waitFor<T>(what: string, fn: () => Promise<T | null | unde
     await new Promise((r) => setTimeout(r, 250));
   }
 }
+
+/** A read-only git smart-HTTP server (git http-backend) for one directory of bare repositories, on loopback. */
+export function gitServer(root: string): Promise<{ server: Server; url: string }> {
+  const server = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://x');
+    if (req.method !== 'GET' && !(req.method === 'POST' && u.pathname.endsWith('/git-upload-pack'))) { res.writeHead(403).end(); return; }
+    const cgi = spawn('git', ['http-backend'], { env: {
+      ...process.env, GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: '1', PATH_INFO: u.pathname, QUERY_STRING: u.search.slice(1),
+      REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers['content-type'] ?? '', REMOTE_ADDR: '127.0.0.1',
+    } });
+    req.pipe(cgi.stdin);
+    let head = Buffer.alloc(0), sent = false;
+    cgi.stdout.on('data', (chunk: Buffer) => {
+      if (sent) { res.write(chunk); return; }
+      head = Buffer.concat([head, chunk]);
+      const i = head.indexOf('\r\n\r\n');
+      if (i < 0) return;
+      const headers: Record<string, string> = {};
+      let status = 200;
+      for (const line of head.subarray(0, i).toString().split('\r\n')) {
+        const [k, ...v] = line.split(':');
+        if (k.toLowerCase() === 'status') status = Number(v.join(':').trim().split(' ')[0]);
+        else headers[k] = v.join(':').trim();
+      }
+      res.writeHead(status, headers);
+      res.write(head.subarray(i + 4));
+      sent = true;
+    });
+    cgi.on('close', () => res.end());
+  });
+  return new Promise((r) => server.listen(0, '127.0.0.1', () => r({ server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}` })));
+}
+

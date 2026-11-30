@@ -24,6 +24,8 @@ export interface AnthropicModelOptions {
   compactAtTokens: number;
   /** Offer the browser tool (the workspace image has GRYFYN's browser helper). */
   browser?: boolean;
+  /** Offer the child-session tools. */
+  children?: boolean;
   maxTokens?: number;
   client?: Anthropic;
 }
@@ -47,8 +49,8 @@ export class AnthropicModel implements ModelClient {
       model: this.#opts.model,
       max_tokens: this.#opts.maxTokens ?? 64_000,
       // Static prefix (tools + system) is cached explicitly; the growing conversation tail is cached automatically.
-      system: [{ type: 'text', text: systemPrompt({ browser: !!this.#opts.browser }), cache_control: { type: 'ephemeral' } }],
-      tools: toolDefinitions({ browser: !!this.#opts.browser }),
+      system: [{ type: 'text', text: systemPrompt({ browser: !!this.#opts.browser, children: !!this.#opts.children }), cache_control: { type: 'ephemeral' } }],
+      tools: toolDefinitions({ browser: !!this.#opts.browser, children: !!this.#opts.children }),
       cache_control: { type: 'ephemeral' },
       messages,
       output_config: { effort: this.#opts.effort },

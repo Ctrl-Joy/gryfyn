@@ -75,7 +75,7 @@ export interface SessionHooks {
   onStopping?(id: string): void;
 }
 
-export interface CreateSessionInput { title?: string; prompt: string; repoUrl?: string | null; repoRef?: string | null; parentId?: string | null }
+export interface CreateSessionInput { title?: string; prompt: string; repoUrl?: string | null; repoRef?: string | null; parentId?: string | null; spawnKey?: string | null }
 
 export class SessionService {
   readonly #db: Db;
@@ -160,9 +160,9 @@ export class SessionService {
     const id = newSessionId();
     const title = (input.title?.trim() || input.prompt.trim().split('\n')[0]).slice(0, 120);
     const { rows } = await this.#db.query(
-      `INSERT INTO sessions (id, title, prompt, repo_url, repo_ref, status, parent_id, deadline_at)
-       VALUES ($1, $2, $3, $4, $5, 'pending', $6, now() + make_interval(secs => $7)) RETURNING ${COLS}`,
-      [id, title, input.prompt, input.repoUrl ?? null, input.repoRef ?? null, input.parentId ?? null, this.#cfg.GRYFYN_SESSION_MAX_SECONDS],
+      `INSERT INTO sessions (id, title, prompt, repo_url, repo_ref, status, parent_id, deadline_at, spawn_key)
+       VALUES ($1, $2, $3, $4, $5, 'pending', $6, now() + make_interval(secs => $7), $8) RETURNING ${COLS}`,
+      [id, title, input.prompt, input.repoUrl ?? null, input.repoRef ?? null, input.parentId ?? null, this.#cfg.GRYFYN_SESSION_MAX_SECONDS, input.spawnKey ?? null],
     );
     await appendEvent(this.#db, id, 'session.created', { title, repoUrl: input.repoUrl ?? null, repoRef: input.repoRef ?? null });
     this.#background(this.provision(id));
@@ -340,6 +340,9 @@ export class SessionService {
     await this.#transition(id, ACTIVE.concat(['paused']), 'stopping', {}, reason);
     this.#hooks.onStopping?.(id);
     await this.#finishStop(id, reason);
+    // Child sessions do not outlive their parent.
+    const { rows } = await this.#db.query(`SELECT id FROM sessions WHERE parent_id = $1 AND status NOT IN ('stopped','failed','stopping')`, [id]);
+    for (const c of rows) await this.stop(c.id, `parent ${id} stopped`).catch(() => {});
     return this.get(id);
   }
 

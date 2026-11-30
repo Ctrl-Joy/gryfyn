@@ -6,7 +6,7 @@ export const SYSTEM_PROMPT = `You are GRYFYN, an autonomous software engineer. Y
 Your workspace
 - /workspace persists for the whole session; the repository (when there is one) is checked out at /workspace/repo with full git history.
 - The workspace has no network access unless the task says otherwise, and no credentials. You cannot push, deploy or publish; GRYFYN delivers your branch for you after you finish.
-- Tools: shell, read_file, write_file, edit_file, search, update_plan, ask_human, finish.__BROWSER__
+- Tools: shell, read_file, write_file, edit_file, search, update_plan, ask_human, finish.__BROWSER____CHILDREN__
 
 How to work
 1. Understand before changing: read the relevant code, the README and the test setup. Find how the project builds and runs its tests.
@@ -25,8 +25,10 @@ Rules
 - Messages from the human may arrive while you work; take them into account at once.`;
 
 /** The system prompt for a deployment. Stable for the deployment's lifetime, so it stays cached. */
-export function systemPrompt(opts: { browser: boolean }): string {
-  return SYSTEM_PROMPT.replace('__BROWSER__', opts.browser
+export function systemPrompt(opts: { browser: boolean; children?: boolean }): string {
+  return SYSTEM_PROMPT.replace('__CHILDREN__', opts.children
+    ? '\n- spawn_session, list_sessions, wait_sessions, message_session, collect_session: parallel child sessions. For a large task with independent parts, hand parts to children with complete, self-contained instructions, wait for them, collect each one\'s branch, merge, and verify the whole. Do small tasks yourself.'
+    : '').replace('__BROWSER__', opts.browser
     ? '\n- browser: headless Chromium in your workspace. For changes with a web UI, run the app and check it in the browser (look at the screenshot, console and page errors) before you finish.'
     : '');
 }

@@ -6,8 +6,9 @@ import path from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import type { NavClient } from '../nav/client.ts';
+import { CHILD_TOOLS } from './children.ts';
 
-type Tool = Anthropic.Beta.BetaTool;
+export type Tool = Anthropic.Beta.BetaTool;
 
 /** Tool results are capped so one noisy command cannot flood the context window. */
 export const MAX_RESULT_CHARS = 30_000;
@@ -138,10 +139,9 @@ const BROWSER_TOOL: Tool = {
 };
 
 /** The tools offered to the model. Fixed for a deployment, so the cached prompt prefix stays stable. */
-export function toolDefinitions(opts: { browser: boolean }): Tool[] {
-  if (!opts.browser) return TOOL_DEFINITIONS;
+export function toolDefinitions(opts: { browser: boolean; children?: boolean }): Tool[] {
   const i = TOOL_DEFINITIONS.findIndex((t) => t.name === 'update_plan');
-  return [...TOOL_DEFINITIONS.slice(0, i), BROWSER_TOOL, ...TOOL_DEFINITIONS.slice(i)];
+  return [...TOOL_DEFINITIONS.slice(0, i), ...(opts.browser ? [BROWSER_TOOL] : []), ...(opts.children ? CHILD_TOOLS : []), ...TOOL_DEFINITIONS.slice(i)];
 }
 
 /** Tools whose effects are safe to repeat; used when resuming a run that crashed mid-turn. */
@@ -176,6 +176,8 @@ export interface ToolContext {
   seen: Map<string, string>;
   /** Whether the workspace image has GRYFYN's browser helper. */
   browser?: boolean;
+  /** Aborted on takeover or stop (long-running GRYFYN-side tools check it). */
+  abortSignal?: () => AbortSignal;
 }
 
 export interface ToolImage { mediaType: 'image/png'; data: string }

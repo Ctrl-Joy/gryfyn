@@ -37,6 +37,10 @@ export function describe(ev: Row, title: string): string | null {
       if (p.status === 'no_changes') return `ℹ️ No changes to deliver from ${s}.`;
       return null;
     }
+    case 'delivery.preview':
+      if (p.status === 'live') return `🔍 Preview is live for ${s}: ${p.url ?? '(no public URL)'}`;
+      if (p.status === 'failed') return `⚠️ Preview failed for ${s}: ${p.detail ?? ''}`;
+      return null;
     case 'status':
       return p.status === 'failed' ? `❌ Session ${s} failed: ${p.reason ?? ''}` : null;
     default: return null;
