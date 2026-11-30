@@ -103,8 +103,10 @@ export class SessionService {
     return toSession(rows[0]);
   }
 
-  async list(opts: { status?: SessionStatus[]; limit?: number; before?: string } = {}): Promise<Session[]> {
+  async list(opts: { status?: SessionStatus[]; limit?: number; before?: string; parentId?: string; topLevel?: boolean } = {}): Promise<Session[]> {
     const where: string[] = []; const args: unknown[] = [];
+    if (opts.parentId) { args.push(opts.parentId); where.push(`parent_id = $${args.length}`); }
+    else if (opts.topLevel) where.push('parent_id IS NULL');
     if (opts.status?.length) { args.push(opts.status); where.push(`status = ANY($${args.length})`); }
     if (opts.before) { args.push(opts.before); where.push(`created_at < (SELECT created_at FROM sessions WHERE id = $${args.length})`); }
     args.push(Math.min(Math.max(opts.limit ?? 50, 1), 200));

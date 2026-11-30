@@ -4,12 +4,24 @@
   "version": "0.1.0",
   "description": "GRYFYN: an autonomous cloud software engineer running on NAV, reviewed by MANTIS",
   "type": "module",
-  "workspaces": ["apps/api"],
-  "engines": { "node": ">=24" },
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "node --env-file-if-exists=.env apps/api/src/main.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test --test-concurrency=1 \"apps/api/test/**/*.test.ts\" \"apps/pipeline/test/**/*.test.js\""
+    "typecheck": "tsc -p tsconfig.json --noEmit && npm run typecheck -w @gryfyn/web",
+    "test": "node --test --test-concurrency=1 \"apps/api/test/**/*.test.ts\" \"apps/pipeline/test/**/*.test.js\"",
+    "build": "npm run build -w @gryfyn/web",
+    "dev:web": "npm run dev -w @gryfyn/web"
   },
-  "devDependencies": { "@types/node": "^24.0.0", "@types/pg": "^8.11.0", "@types/ws": "^8.5.0", "typescript": "^5.9.0" }
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.11.0",
+    "@types/ws": "^8.5.0",
+    "typescript": "^5.9.0"
+  }
 }

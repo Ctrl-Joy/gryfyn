@@ -53,6 +53,8 @@ export class NavError extends Error {
 export interface NavService { id: string; slug: string; name: string; status: string; url: string | null }
 export interface NavDeploy { id: string; serviceId: string; status: string; commitSha: string | null; error: string | null }
 
+export interface NavFileEntry { name: string; path: string; type: 'file' | 'dir' | 'symlink' | 'other'; size: number; modifiedAt: string }
+
 export interface NavWorkflowRun {
   id: string;
   task: string;
@@ -132,6 +134,11 @@ export class NavClient {
   async writeFile(id: string, path: string, data: Uint8Array, mode?: string): Promise<void> {
     const q = new URLSearchParams({ path }); if (mode) q.set('mode', mode);
     await this.#request('PUT', `/sandboxes/${id}/files?${q}`, { body: data, timeoutMs: 300_000 });
+  }
+
+  /** Lists a directory under /workspace. */
+  async listDir(id: string, path: string): Promise<NavFileEntry[]> {
+    return (await this.#json<{ items: NavFileEntry[] }>('GET', `/sandboxes/${id}/ls?${new URLSearchParams({ path })}`)).items;
   }
 
   async readFile(id: string, path: string): Promise<Uint8Array> {

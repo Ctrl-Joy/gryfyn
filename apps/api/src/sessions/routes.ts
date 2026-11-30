@@ -11,6 +11,7 @@ import type { Db } from '../db.ts';
 import type { NavClient } from '../nav/client.ts';
 import { appendEvent, listEvents, type EventBus } from './events.ts';
 import { SessionError, type SessionService, type SessionStatus } from './service.ts';
+import { ToolError, writeWorkspaceFile } from '../agent/tools.ts';
 
 const createBody = z.object({
   title: z.string().max(200).optional(),
@@ -51,8 +52,8 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sess
   });
 
   app.get('/api/v1/sessions', async (req) => {
-    const q = z.object({ status: z.string().optional(), limit: z.coerce.number().optional(), before: z.string().optional() }).parse(req.query);
-    const items = await sessions.list({ status: q.status?.split(',') as SessionStatus[] | undefined, limit: q.limit, before: q.before });
+    const q = z.object({ status: z.string().optional(), limit: z.coerce.number().optional(), before: z.string().optional(), parent: z.string().optional(), top: z.enum(['1']).optional() }).parse(req.query);
+    const items = await sessions.list({ status: q.status?.split(',') as SessionStatus[] | undefined, limit: q.limit, before: q.before, parentId: q.parent, topLevel: q.top === '1' });
     return { items };
   });
 
@@ -84,6 +85,36 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sess
     reply.header('x-content-type-options', 'nosniff');
     reply.header('content-security-policy', "default-src 'none'; sandbox");
     return reply.send(Buffer.from(bytes));
+  });
+
+  // The editor: list a directory, and save a file the way the agent's tools do (owner and mode kept).
+  const workspacePath = (raw: string) => {
+    const p = path.posix.resolve('/workspace', raw);
+    if (p !== '/workspace' && !p.startsWith('/workspace/')) throw new SessionError(400, 'invalid_path', 'path must be inside /workspace');
+    return p;
+  };
+  const liveSandbox = async (id: string) => {
+    const s = await sessions.get(id);
+    if ((s.status !== 'ready' && s.status !== 'running') || !s.sandboxId) throw new SessionError(409, 'invalid_state', `session is ${s.status}`);
+    return s.sandboxId;
+  };
+  app.get<{ Params: { id: string } }>('/api/v1/sessions/:id/tree', async (req) => {
+    const q = z.object({ path: z.string().max(4096).default('/workspace') }).parse(req.query);
+    const p = workspacePath(q.path);
+    const items = await nav.listDir(await liveSandbox(req.params.id), p);
+    // GRYFYN's own scratch space (staging, bundles, browser requests) is not part of the work.
+    return { path: p, items: items.filter((e) => !(p === '/workspace' && e.name === '.gryfyn')).map((e) => ({ ...e, path: path.posix.join(p, e.name) })) };
+  });
+  app.put<{ Params: { id: string } }>('/api/v1/sessions/:id/files', async (req) => {
+    const q = z.object({ path: z.string().min(1).max(4096) }).parse(req.query);
+    const body = z.object({ content: z.string().max(1024 * 1024) }).parse(req.body);
+    const p = workspacePath(q.path);
+    if (p === '/workspace' || p.startsWith('/workspace/.gryfyn/')) throw new SessionError(400, 'invalid_path', 'not a writable file path');
+    const data = Buffer.from(body.content, 'utf8');
+    try { await writeWorkspaceFile(nav, await liveSandbox(req.params.id), p, data); }
+    catch (err) { if (err instanceof ToolError) throw new SessionError(422, 'write_failed', err.message); throw err; }
+    await appendEvent(db, req.params.id, 'file.written', { path: p, bytes: data.length, actor: 'user' });
+    return { path: p, bytes: data.length };
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/sessions/:id/pause', async (req) => sessions.pause(req.params.id));
@@ -149,22 +180,27 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { db: Db; sess
   });
 
   async function bridgeTerminal(client: WebSocket, sessionId: string): Promise<void> {
-    const s = await sessions.get(sessionId).catch(() => null);
-    if (!s?.sandboxId || (s.status !== 'ready' && s.status !== 'running')) { client.close(4409, 'session not ready'); return; }
-    const upstream = nav.openExecStream(s.sandboxId);
+    // Listen before the first await: a browser sends its start frame the moment the socket opens, and a message
+    // with no listener yet would be dropped (the shell would then never start).
     const pending: { data: RawData; binary: boolean }[] = [];
+    let upstream: ReturnType<NavClient['openExecStream']> | null = null;
     client.on('message', (data, binary) => {
-      if (upstream.readyState === upstream.OPEN) upstream.send(data, { binary });
+      if (upstream && upstream.readyState === upstream.OPEN) upstream.send(data, { binary });
       else pending.push({ data, binary });
     });
-    upstream.on('open', () => { for (const p of pending.splice(0)) upstream.send(p.data, { binary: p.binary }); });
-    upstream.on('message', (data, binary) => { if (client.readyState === client.OPEN) client.send(data, { binary }); });
+    const s = await sessions.get(sessionId).catch(() => null);
+    if (!s?.sandboxId || (s.status !== 'ready' && s.status !== 'running')) { client.close(4409, 'session not ready'); return; }
+    if (client.readyState !== client.OPEN) return; // the browser left during the lookup
+    const up = nav.openExecStream(s.sandboxId);
+    upstream = up;
+    up.on('open', () => { for (const p of pending.splice(0)) up.send(p.data, { binary: p.binary }); });
+    up.on('message', (data, binary) => { if (client.readyState === client.OPEN) client.send(data, { binary }); });
     const closeBoth = (code: number, why: string) => {
       if (client.readyState === client.OPEN) client.close(code, why);
-      if (upstream.readyState === upstream.OPEN || upstream.readyState === upstream.CONNECTING) upstream.close();
+      if (up.readyState === up.OPEN || up.readyState === up.CONNECTING) up.close();
     };
-    upstream.on('close', () => closeBoth(1000, 'shell ended'));
-    upstream.on('error', (err) => closeBoth(1011, `workspace stream error: ${err.message}`.slice(0, 120)));
+    up.on('close', () => closeBoth(1000, 'shell ended'));
+    up.on('error', (err) => closeBoth(1011, `workspace stream error: ${err.message}`.slice(0, 120)));
     client.on('close', () => closeBoth(1000, 'client closed'));
     await appendEvent(db, sessionId, 'terminal.attached', { actor: 'user' });
   }

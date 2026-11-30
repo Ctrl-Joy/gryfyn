@@ -104,6 +104,9 @@ const schema = z.object({
     return z.NEVER;
   }),
 
+  /** The built web UI (apps/web/dist) served at /. Unset: next to the API in this repository. */
+  GRYFYN_WEB_DIR: z.string().optional().transform((v) => v || undefined),
+
   // ---- automations and notifications (stage 4) ----
   /** Secret of the GitHub webhook pointed at POST /api/v1/hooks/github (X-Hub-Signature-256). Unset: endpoint off. */
   GRYFYN_GITHUB_WEBHOOK_SECRET: z.string().optional().transform((v) => v || undefined),

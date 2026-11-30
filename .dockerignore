@@ -5,3 +5,5 @@ node_modules
 .gryfyn
 docs
 apps/api/test
+apps/web/dist
+apps/web/node_modules

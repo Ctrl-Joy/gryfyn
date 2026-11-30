@@ -3,10 +3,10 @@
 An autonomous cloud software engineer. Give GRYFYN a task and a repository; it works in its own isolated cloud
 workspace on **NAV**, writes and tests the change, has it reviewed by **MANTIS**, and delivers a pull request.
 
-> Status: **stage 4 of 5, done** — sessions, the agent engine, delivery with the MANTIS review loop, browser checks,
-> automations (GitHub, Sentry, webhooks, schedules) with Slack/Discord notifications, the error-to-PR pipeline on NAV
-> Workflows, parallel child sessions and PR previews on NAV are implemented and tested end to end against a live
-> NAV. Next: the web UI (stage 5). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> Status: **all 5 stages implemented** — sessions, the agent engine, delivery with the MANTIS review loop, browser
+> checks, automations (GitHub, Sentry, webhooks, schedules) with Slack/Discord notifications, the error-to-PR pipeline
+> on NAV Workflows, parallel child sessions, PR previews on NAV, and the web UI, tested end to end against a live NAV
+> (the UI in real Chromium). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 GRYFYN is hosted on NAV too: [`nav.yaml`](nav.yaml) deploys the API and its Postgres as a NAV blueprint. No other
 hosting provider is involved.
@@ -58,6 +58,12 @@ hosting provider is involved.
 - **Notifications** to Slack and Discord: questions, approval requests, failures and delivery outcomes, from an
   outbox that survives restarts and never sends twice.
 
+- **Web UI** (`apps/web`, served by GRYFYN at `/`): sign in with the API token; sessions list and new session;
+  per session a live timeline (agent messages, tool calls with their output, questions, approvals, human actions,
+  delivery), plan, approval and question panels, a message composer, agent and session controls, a live terminal
+  (xterm.js), a file editor (CodeMirror) whose saves keep file owner and mode, the agent's browser checks with their
+  screenshots, and child sessions; automations with their event log, "run now" and webhook secrets.
+
 ### Without an Anthropic API key
 GRYFYN runs standalone without a key: sessions, NAV workspaces, exec, the terminal, events, pause/resume and the
 human message inbox all work, and `GET /sessions/:id/agent` reports `available: false`. Only the autonomous agent
@@ -77,8 +83,15 @@ cp .env.example .env    # fill in GRYFYN_DATABASE_URL, GRYFYN_API_TOKEN, NAV_URL
 ```
 
 ```bash
-npm run dev             # API on http://127.0.0.1:4100/api/v1
+npm run build           # the web UI (apps/web → apps/web/dist), served by the API at /
 ```
+
+```bash
+npm run dev             # API and UI on http://127.0.0.1:4100 (API under /api/v1)
+```
+
+For UI development, `npm run dev:web` serves the UI with hot reload on http://127.0.0.1:5190 and proxies `/api` to the
+API (`GRYFYN_DEV_API`, default http://127.0.0.1:4100).
 
 ```bash
 curl -s -H "Authorization: Bearer $GRYFYN_API_TOKEN" -H 'content-type: application/json' \
@@ -92,7 +105,7 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 | Method | Path | |
 |---|---|---|
 | POST | `/api/v1/sessions` | `{prompt, title?, repoUrl?, repoRef?}` → 201 `Session` (provisioning starts in the background) |
-| GET | `/api/v1/sessions` | `?status=a,b&limit=&before=` |
+| GET | `/api/v1/sessions` | `?status=a,b&limit=&before=&parent=<id>&top=1` |
 | GET | `/api/v1/sessions/:id` | |
 | GET | `/api/v1/sessions/:id/events` | `?after=<eventId>&limit=` |
 | GET | `/api/v1/sessions/:id/stream` | SSE; honours `Last-Event-ID` |
@@ -108,6 +121,7 @@ All routes take `Authorization: Bearer <GRYFYN_API_TOKEN>`; errors are `{error:{
 | GET | `/api/v1/sessions/:id/delivery` | `{delivery}`: status, round, branch, head, pull request, latest MANTIS review, preview |
 | POST | `/api/v1/sessions/:id/deliver` | deliver now (e.g. after you committed in the terminal) → 202 |
 | GET | `/api/v1/sessions/:id/files?path=` | download a file from `/workspace` (screenshots, logs), served as data |
+| GET · PUT | `/api/v1/sessions/:id/tree?path=` · `/files?path=` | list a workspace directory · save a file `{content}` (owner and mode kept) |
 | GET · POST | `/api/v1/automations` | list · create `{name, trigger, prompt, repoUrl?, repoRef?, notify?, maxConcurrent?, maxRunsPerHour?, queueDepth?}` → `{automation, secret}` (a webhook's secret is shown once) |
 | GET · PATCH · DELETE | `/api/v1/automations/:id` | |
 | GET | `/api/v1/automations/:id/events` | what happened to each event: queued, started, messaged, done, skipped (and why), dropped, failed |

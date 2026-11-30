@@ -2,6 +2,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
+import { registerWeb } from './web.ts';
 import { AgentEngine, browserEnabled } from './agent/engine.ts';
 import { AnthropicModel, type ModelClient } from './agent/model.ts';
 import { registerAgentRoutes } from './agent/routes.ts';
@@ -79,6 +80,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
   const pipelineToken = cfg.GRYFYN_PIPELINE_TOKEN ? digest(cfg.GRYFYN_PIPELINE_TOKEN) : null;
 
   server.addHook('onRequest', async (req, reply) => {
+    // Only the API needs the token; the UI's files are public (the app asks for the token itself).
+    if (!req.url.startsWith('/api/')) return;
     if (req.url === '/api/v1/health') return;
     // Inbound hooks authenticate with the sender's signature or the automation's secret instead.
     if (req.url.startsWith(HOOKS_PREFIX)) return;
@@ -116,6 +119,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
   registerAgentRoutes(server, { engine });
   registerDeliveryRoutes(server, { delivery });
   registerAutomationRoutes(server, { automations, cfg });
+  registerWeb(server, cfg.GRYFYN_WEB_DIR);
 
   let timer: NodeJS.Timeout | undefined;
   if (opts.reconcile ?? true) {

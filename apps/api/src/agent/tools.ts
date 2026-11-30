@@ -217,11 +217,11 @@ const STAGING_DIR = '/workspace/.gryfyn/staging';
  * copied into place inside the sandbox: an existing file keeps its inode, owner and mode; a new one belongs to the
  * sandbox user with mode 0644 (NAV's exec runs with umask 0).
  */
-async function writeWorkspaceFile(ctx: ToolContext, abs: string, data: Uint8Array): Promise<void> {
+export async function writeWorkspaceFile(nav: NavClient, sandboxId: string, abs: string, data: Uint8Array): Promise<void> {
   const stage = `${STAGING_DIR}/${randomBytesHex(8)}`;
-  await ctx.nav.writeFile(ctx.sandboxId, stage, data);
+  await nav.writeFile(sandboxId, stage, data);
   const script = `umask 022; mkdir -p -- ${shQuote(path.posix.dirname(abs))} && cat -- ${shQuote(stage)} > ${shQuote(abs)}; rc=$?; rm -f -- ${shQuote(stage)}; exit $rc`;
-  const r = await ctx.nav.exec(ctx.sandboxId, script, { timeoutSeconds: 60 });
+  const r = await nav.exec(sandboxId, script, { timeoutSeconds: 60 });
   if (r.exitCode !== 0) throw new ToolError(`could not write ${abs}: ${(r.stderr || r.stdout).trim().slice(-500) || `exit ${r.exitCode}`}`);
 }
 
@@ -261,7 +261,7 @@ export async function runSandboxTool(name: ToolName, rawInput: unknown, ctx: Too
         const i = inputSchemas.write_file.parse(rawInput);
         const abs = resolveWorkspacePath(i.path, ctx.baseDir);
         const data = Buffer.from(i.content, 'utf8');
-        await writeWorkspaceFile(ctx, abs, data);
+        await writeWorkspaceFile(ctx.nav, ctx.sandboxId, abs, data);
         ctx.seen.set(abs, sha(data));
         return { content: `wrote ${data.length} bytes to ${abs}`, meta: { path: abs, bytes: data.length } };
       }
@@ -278,7 +278,7 @@ export async function runSandboxTool(name: ToolName, rawInput: unknown, ctx: Too
         if (count > 1 && !i.replace_all) throw new ToolError(`old_str matches ${count} times in ${abs}; add context to make it unique or set replace_all`);
         const next = i.replace_all ? text.split(i.old_str).join(i.new_str) : text.replace(i.old_str, () => i.new_str);
         const data = Buffer.from(next, 'utf8');
-        await writeWorkspaceFile(ctx, abs, data);
+        await writeWorkspaceFile(ctx.nav, ctx.sandboxId, abs, data);
         ctx.seen.set(abs, sha(data));
         return { content: `edited ${abs} (${count} replacement${count > 1 ? 's' : ''})`, meta: { path: abs, replacements: count } };
       }

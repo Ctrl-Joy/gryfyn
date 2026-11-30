@@ -213,6 +213,26 @@ webhooks, and retried with backoff (6 attempts). Questions, approval requests, f
 outcomes notify `GRYFYN_NOTIFY_DEFAULT` plus the automation's channels. Slack text is escaped and Discord mentions
 are disabled, so event text cannot ping anyone.
 
+## Web UI (stage 5)
+
+`apps/web`: React 19, Vite, Tailwind 4, TanStack Query, React Router, xterm.js and CodeMirror (the same stack as
+NAV's dashboard). GRYFYN serves the build from `/` (`src/web.ts`): files from `apps/web/dist`, `index.html` for client
+routes, a strict Content-Security-Policy (same-origin scripts, no framing, no third-party anything), and the bearer
+token required only under `/api/`. The token is kept in sessionStorage (or localStorage when asked) and sent only
+as an `Authorization` header to the same origin.
+
+- **Live timeline**: the SSE stream read with `fetch` (EventSource cannot send headers), resumed from the last
+  event id after a drop; tool start/finish pairs render as one entry; stream events invalidate the agent, delivery,
+  children and file-tree queries, so the panels follow without polling.
+- **Terminal**: a one-time ticket, then GRYFYN's WebSocket bridge to NAV's exec stream; xterm.js sends the TTY
+  start frame, stdin and resizes.
+- **Editor**: `GET /sessions/:id/tree` (NAV's directory listing; GRYFYN's scratch space hidden) and
+  `PUT /sessions/:id/files`, which writes like the agent's tools (staged, then copied into place: owner and mode
+  kept). The agent's staleness check means it re-reads a file a human changed before editing it.
+- **Browser view**: the agent's `browser` calls from the event stream, with screenshots fetched with the token and
+  shown from blob URLs.
+- Heavy views (editor, terminal) load on first use.
+
 ## Hosting on NAV
 
 GRYFYN deploys as a NAV blueprint ([`nav.yaml`](../nav.yaml)): a `docker`-runtime web service built from the
@@ -227,7 +247,7 @@ NAV's `PORT`, health-checks on `/api/v1/health`, and creates agent workspaces as
 | 2 | GRYFYN agent engine: Claude tool-use loop, tools (shell, file read/write/edit, search, plan, ask human, finish), plan tracking, context compaction, turn/token limits, approvals, human messages mid-run, takeover, crash-safe resume; GRYFYN deployable on NAV (`nav.yaml`) | **Done; 7 e2e tests pass against live NAV (scripted model)** |
 | 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | **Done: delivery + review loop (5 e2e tests, live NAV + MANTIS); workspace image (non-root) + browser tool (3 e2e tests).** PR previews on NAV move to stage 4. |
 | 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions; PR previews on NAV | **Done: automations (GitHub, Sentry, webhooks, schedules) and notifications; error-to-PR pipeline on NAV Workflows; parallel child sessions; PR previews on NAV. 10 e2e tests on live NAV (incl. real NAV Workflows and previews) + 24 unit tests.** Approvals for sensitive actions exist since stage 2 and now notify. |
-| 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | |
+| 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | **Done: plus automations, child sessions and delivery/preview panels; served by GRYFYN; 3 e2e tests in real Chromium against live NAV.** |
 
 Details of each external contract: [contracts/NAV.md](contracts/NAV.md), [contracts/MANTIS.md](contracts/MANTIS.md).
 Product research: [research/devin-spec.md](research/devin-spec.md).
