@@ -117,6 +117,43 @@ describe('stage 3: browser checks in the workspace', { skip: !enabled && 'set NA
     void blocksOf;
   });
 
+  test('the workspace runs unprivileged; file tools keep owner and mode, so the agent can keep using its files', async () => {
+    const model = new ScriptedModel([
+      () => [toolUse('shell', { command: "printf '#!/bin/sh\\necho old\\n' > run.sh && chmod 755 run.sh && id -u && git -C /workspace/repo status --porcelain" })],
+      (m) => {
+        const [r] = resultsOf(lastUser(m));
+        assert.match(r.content, /^exit_code: 0/);
+        assert.doesNotMatch(r.content, /stdout:\n0\n/, 'not root');
+        return [toolUse('read_file', { path: 'run.sh' })];
+      },
+      () => [
+        toolUse('edit_file', { path: 'run.sh', old_str: 'echo old', new_str: 'echo new' }),
+        toolUse('write_file', { path: '/workspace/notes/todo.txt', content: 'one\n' }),
+      ],
+      (m) => {
+        const [edit, write] = resultsOf(lastUser(m));
+        assert.match(edit.content, /edited \/workspace\/repo\/run.sh/);
+        assert.match(write.content, /wrote 4 bytes/);
+        return [toolUse('shell', { command: 'stat -c "%a %u" run.sh /workspace/notes/todo.txt && ./run.sh && echo two >> /workspace/notes/todo.txt && cat /workspace/notes/todo.txt && ls -A /workspace/.gryfyn/staging | wc -l' })];
+      },
+      (m) => {
+        const [r] = resultsOf(lastUser(m));
+        assert.match(r.content, /^exit_code: 0\nstdout:\n755 (\d+)\n644 \1\nnew\none\ntwo\n0\n$/, 'edited script stays executable; files belong to the sandbox user; staging is cleaned up');
+        assert.doesNotMatch(r.content, /^exit_code: 0\nstdout:\n755 0\n/);
+        return [toolUse('finish', { outcome: 'completed', summary: 'ok' })];
+      },
+    ]);
+    const { app, base } = await startApp(testConfig({ GRYFYN_SANDBOX_IMAGE: image! }), { model, engine: { leaseMs: 3000, retryDelaysMs: [] } });
+    apps.push(app);
+    const r = await api<Session>(base, 'POST', '/api/v1/sessions', { prompt: 'edit a script', repoUrl: makeFixtureRepo().url });
+    created.push({ app, id: r.body.id });
+    const run = await waitFor('run', async () => {
+      const s = await app.engine.state(r.body.id);
+      return s.runs[0] && ['completed', 'failed', 'stopped'].includes(s.runs[0].status) ? s.runs[0] : null;
+    }, 600_000);
+    assert.equal(run.status, 'completed', run.summary ?? '');
+  });
+
   test('with a plain image the browser tool reports itself unavailable', async () => {
     const model = new ScriptedModel([
       () => [toolUse('browser', { url: 'http://127.0.0.1:8000/' })],

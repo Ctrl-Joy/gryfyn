@@ -3,9 +3,9 @@
 An autonomous cloud software engineer. Give GRYFYN a task and a repository; it works in its own isolated cloud
 workspace on **NAV**, writes and tests the change, has it reviewed by **MANTIS**, and delivers a pull request.
 
-> Status: **stage 3 of 5, in progress** — sessions, the agent engine, and delivery with the MANTIS review loop are
-> implemented and tested end to end against a live NAV and a live MANTIS. Browser checks (the rest of stage 3),
-> automations (stage 4) and the web UI (stage 5) are next. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> Status: **stage 3 of 5, done** — sessions, the agent engine, delivery with the MANTIS review loop, and browser
+> checks in a non-root workspace image are implemented and tested end to end against a live NAV and a live MANTIS.
+> Automations (stage 4) and the web UI (stage 5) are next. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 GRYFYN is hosted on NAV too: [`nav.yaml`](nav.yaml) deploys the API and its Postgres as a NAV blueprint. No other
 hosting provider is involved.
@@ -33,7 +33,7 @@ hosting provider is involved.
   [images/workspace](images/workspace) by CI), the agent gets a `browser` tool: it runs the app in its workspace and
   drives it in headless Chromium, seeing the HTTP status, visible text, console and page errors, failed requests and
   a screenshot (sent to the model as an image). Screenshots stay in the workspace and download through
-  `GET /sessions/:id/files`.
+  `GET /sessions/:id/files`. The workspace image runs the agent as an unprivileged user (uid 10001), not root.
 
 ### Without an Anthropic API key
 GRYFYN runs standalone without a key: sessions, NAV workspaces, exec, the terminal, events, pause/resume and the

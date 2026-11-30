@@ -51,9 +51,13 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: "Smoke test (as NAV runs sandboxes: read-only root, no network, no capabilities)"
+      - name: "Smoke test (as NAV runs sandboxes: read-only root, fresh /workspace volume, tmpfs $HOME, no network, no capabilities)"
         run: |
           image="${IMAGE}:pw${PLAYWRIGHT}-${GITHUB_SHA::12}"
-          docker run --rm --read-only --tmpfs /tmp --tmpfs /home/sandbox -e HOME=/home/sandbox \
-            --network none --cap-drop ALL --security-opt no-new-privileges \
-            "$image" sh -c 'node /opt/gryfyn/browser.mjs --self-test && git --version && make --version | head -1'
+          docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev --tmpfs /home/sandbox:rw,nosuid,nodev -e HOME=/home/sandbox \
+            --mount type=volume,dst=/workspace --network none --cap-drop ALL --security-opt no-new-privileges --init \
+            "$image" sh -c 'set -e
+              test "$(id -u)" != 0 || { echo "workspace image must not run as root"; exit 1; }
+              touch /workspace/.w "$HOME/.w" /tmp/.w
+              git config --global user.name smoke
+              node /opt/gryfyn/browser.mjs --self-test && git --version && make --version | head -1'

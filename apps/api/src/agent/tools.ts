@@ -206,6 +206,23 @@ export function formatBrowserResult(r: BrowserResult): string {
   return lines.join('\n');
 }
 
+const STAGING_DIR = '/workspace/.gryfyn/staging';
+
+/**
+ * Writes a workspace file as the sandbox user would. NAV's file upload replaces the file with a fresh one (mode
+ * 0644, owned by the container's root), which would drop an edited script's executable bit and, in the non-root
+ * workspace image, leave the file read-only to the agent's own shell. So the bytes are staged through NAV and
+ * copied into place inside the sandbox: an existing file keeps its inode, owner and mode; a new one belongs to the
+ * sandbox user with mode 0644 (NAV's exec runs with umask 0).
+ */
+async function writeWorkspaceFile(ctx: ToolContext, abs: string, data: Uint8Array): Promise<void> {
+  const stage = `${STAGING_DIR}/${randomBytesHex(8)}`;
+  await ctx.nav.writeFile(ctx.sandboxId, stage, data);
+  const script = `umask 022; mkdir -p -- ${shQuote(path.posix.dirname(abs))} && cat -- ${shQuote(stage)} > ${shQuote(abs)}; rc=$?; rm -f -- ${shQuote(stage)}; exit $rc`;
+  const r = await ctx.nav.exec(ctx.sandboxId, script, { timeoutSeconds: 60 });
+  if (r.exitCode !== 0) throw new ToolError(`could not write ${abs}: ${(r.stderr || r.stdout).trim().slice(-500) || `exit ${r.exitCode}`}`);
+}
+
 async function readText(ctx: ToolContext, abs: string): Promise<string> {
   const bytes = await ctx.nav.readFile(ctx.sandboxId, abs);
   if (bytes.includes(0)) throw new ToolError(`${abs} looks binary; inspect it with shell instead`);
@@ -241,9 +258,8 @@ export async function runSandboxTool(name: ToolName, rawInput: unknown, ctx: Too
       case 'write_file': {
         const i = inputSchemas.write_file.parse(rawInput);
         const abs = resolveWorkspacePath(i.path, ctx.baseDir);
-        await ctx.nav.exec(ctx.sandboxId, `mkdir -p ${shQuote(path.posix.dirname(abs))}`, { timeoutSeconds: 30 });
         const data = Buffer.from(i.content, 'utf8');
-        await ctx.nav.writeFile(ctx.sandboxId, abs, data);
+        await writeWorkspaceFile(ctx, abs, data);
         ctx.seen.set(abs, sha(data));
         return { content: `wrote ${data.length} bytes to ${abs}`, meta: { path: abs, bytes: data.length } };
       }
@@ -260,7 +276,7 @@ export async function runSandboxTool(name: ToolName, rawInput: unknown, ctx: Too
         if (count > 1 && !i.replace_all) throw new ToolError(`old_str matches ${count} times in ${abs}; add context to make it unique or set replace_all`);
         const next = i.replace_all ? text.split(i.old_str).join(i.new_str) : text.replace(i.old_str, () => i.new_str);
         const data = Buffer.from(next, 'utf8');
-        await ctx.nav.writeFile(ctx.sandboxId, abs, data);
+        await writeWorkspaceFile(ctx, abs, data);
         ctx.seen.set(abs, sha(data));
         return { content: `edited ${abs} (${count} replacement${count > 1 ? 's' : ''})`, meta: { path: abs, replacements: count } };
       }

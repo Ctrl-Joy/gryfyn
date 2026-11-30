@@ -117,6 +117,14 @@ and their libraries) plus build tools and GRYFYN's browser helper (`/opt/gryfyn/
 restrictions (read-only root, no network, no capabilities). NAV always pulls sandbox images from the registry, so the
 package must be public and allowlisted (`NAV_SANDBOX_IMAGES`).
 
+The image runs as an unprivileged user, `sandbox` (uid 10001), not root. NAV sets no container user, so the image's
+`USER` applies to every exec; `/workspace` is owned by `sandbox` (Docker seeds NAV's fresh volume from the image,
+owner included) and `$HOME` is a sticky, world-writable tmpfs. NAV's file API writes files as root with mode 0644, so
+`write_file` and `edit_file` stage their bytes through it and copy them into place inside the sandbox
+(`umask 022; cat stage > target`): an edited file keeps its owner and mode (a script stays executable), and a new
+one belongs to `sandbox`. Sessions paused under an older, root-running image hold root-owned files; let them finish
+before switching `GRYFYN_SANDBOX_IMAGE` to a non-root tag.
+
 The `browser` tool writes a request file into the sandbox, runs the helper there (Chromium never runs on GRYFYN's
 side), and returns a text report plus the screenshot as an image block. Image results are stored in
 `agent_tool_calls.result_blocks` so a resumed run replays exactly what the model saw; events carry only metadata.
@@ -134,7 +142,7 @@ NAV's `PORT`, health-checks on `/api/v1/health`, and creates agent workspaces as
 |---|---|---|
 | 1 | Session foundation on NAV: lifecycle, isolation, repo transfer, exec, terminal WS, SSE events, pause/resume, deadlines, crash recovery | **Done; 9 e2e tests pass against live NAV** |
 | 2 | GRYFYN agent engine: Claude tool-use loop, tools (shell, file read/write/edit, search, plan, ask human, finish), plan tracking, context compaction, turn/token limits, approvals, human messages mid-run, takeover, crash-safe resume; GRYFYN deployable on NAV (`nav.yaml`) | **Done; 7 e2e tests pass against live NAV (scripted model)** |
-| 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | **Done: delivery + review loop (5 e2e tests, live NAV + MANTIS); workspace image + browser tool.** PR previews on NAV move to stage 4. |
+| 3 | Delivery: patch export, GitHub branch/commit/PR from the trusted side, MANTIS review loop (send diff → findings → fix → re-test → re-review), Playwright browser checks and previews | **Done: delivery + review loop (5 e2e tests, live NAV + MANTIS); workspace image (non-root) + browser tool (3 e2e tests).** PR previews on NAV move to stage 4. |
 | 4 | Automations: GitHub and Sentry webhooks → NAV Workflows error-to-PR pipeline with checkpoints; schedules; Slack/Discord notifications; approvals for sensitive actions; parallel child sessions | |
 | 5 | Web UI: session list, live timeline, terminal, editor, browser view, plan/approval panels | |
 

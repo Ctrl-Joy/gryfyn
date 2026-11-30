@@ -39,5 +39,5 @@ NAV commit `f6ea165`. GRYFYN talks to NAV only through `apps/api/src/nav/client.
 | Gap | Handling |
 |---|---|
 | No native pause/resume | Snapshot + delete / create from snapshot. `$HOME` is tmpfs and is not part of a snapshot, so GRYFYN keeps no state there. |
-| Sandbox processes run as uid 0 inside the container | Mitigated by NAV's capability drop and read-only root. A non-root workspace image is a stage-3 hardening item. |
+| Sandbox processes run as the image's user; NAV sets none, and its file API writes as root (uid 0, mode 0644) | GRYFYN's workspace image runs as `sandbox` (uid 10001) and owns `/workspace`. The agent's file tools stage bytes through NAV and copy them into place inside the sandbox, so files keep their owner and mode. `node:22-bookworm` still runs as root, mitigated by the capability drop and read-only root. |
 | Durable workflows run as a NAV *service* of `type: workflow` | Stage 4 deploys GRYFYN's pipeline worker as a NAV workflow service and triggers runs with `POST /workflows/:id/tasks/:task/runs` + idempotency keys. |

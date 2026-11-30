@@ -18,6 +18,15 @@ COPY browser.mjs ./
 RUN node /opt/gryfyn/browser.mjs --self-test
 
 ENV GRYFYN_BROWSER=/opt/gryfyn/browser.mjs
+
+# The agent runs as an unprivileged user, not root. NAV does not set a user, so the image's USER applies to the
+# keeper process and every exec. NAV mounts a fresh volume at /workspace, which Docker seeds from this directory,
+# owner included. $HOME (/home/sandbox) and /tmp are tmpfs mounts.
+# Docker gives a tmpfs the mode of the directory it covers, so $HOME is created sticky and world-writable here.
+RUN useradd --uid 10001 --user-group --home-dir /home/sandbox --no-create-home --shell /bin/bash sandbox \
+ && install -d -m 1777 /home/sandbox \
+ && install -d -o sandbox -g sandbox -m 0755 /workspace
+USER 10001:10001
 WORKDIR /workspace
 LABEL org.opencontainers.image.source="https://github.com/Ctrl-Joy/gryfyn" \
       org.opencontainers.image.description="GRYFYN agent workspace: Node, git, build tools, Playwright browsers"
