@@ -38,5 +38,11 @@ GRYFYN surfaces those labels verbatim and never counts a mock review as a valida
   `mock_label`, `merge_score`, `findings[]` with `severity` (`critical|high|medium|low|info`), `status`
   (`open|resolved|dismissed|rejected`), `category`, `rule_id`, `location: {path, lines: {start, end}}`, `validation`.
 - Local mode needs GRYFYN's mirror directory inside `MANTIS_LOCAL_REPO_ROOTS` on the same filesystem.
-- **Open gap:** production auth. GRYFYN sends `Authorization: Bearer <GRYFYN_MANTIS_TOKEN>`, which MANTIS does not
-  accept yet; only the dev login works today. The additive service-token change above is still required in MANTIS.
+- **Production auth:** MANTIS service tokens (Ctrl-Joy/mantis `claude/zen-darwin-m8n5ie`). An org admin creates one
+  from a signed-in session with `POST /api/org/api-tokens {name, role: "member"}` (the value is shown once) and sets
+  it as `GRYFYN_MANTIS_TOKEN`; GRYFYN sends `Authorization: Bearer mantis_…`. Tokens act as their creator with at
+  most the token's role, and are revoked with `DELETE /api/org/api-tokens/:id`.
+- **On NAV without a public MANTIS:** MANTIS can run as a NAV *private* service (reachable only inside the
+  workspace, e.g. `http://mantis:8080`) with `MANTIS_AUTH_MODE=dev`; GRYFYN then uses `GRYFYN_MANTIS_DEV_LOGIN=1`.
+  Public GitHub repositories are reviewed read-only without a MANTIS GitHub App. MANTIS needs pgvector, which NAV's
+  managed Postgres does not ship, so it uses its own `pgvector/pgvector:pg17` private service with a disk.

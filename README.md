@@ -148,9 +148,9 @@ Trigger examples: `{"type":"github","repo":"acme/app","events":["issues.opened",
    `GRYFYN_NOTIFY_CHANNELS` for notifications. The blueprint also creates the `gryfyn-pipeline` workflow service
    (apps/pipeline) and a shared, generated `GRYFYN_PIPELINE_TOKEN`; nothing to set for it. `GRYFYN_API_TOKEN` is generated; read it from the service's environment.
 
-> MANTIS currently authenticates API clients only with a browser session (or its dev login), so a deployed GRYFYN
-> cannot call a production MANTIS until MANTIS gains service tokens (see [the MANTIS contract](docs/contracts/MANTIS.md)).
-> Until then, deployed GRYFYN delivers draft PRs marked "not reviewed".
+> MANTIS service tokens (`Authorization: Bearer mantis_…`, created with `POST /api/org/api-tokens`) let a deployed
+> GRYFYN call MANTIS; or run MANTIS as a private NAV service next to GRYFYN and use its dev login over the private
+> network. See [the MANTIS contract](docs/contracts/MANTIS.md).
 
 ## Tests
 End-to-end tests run against real NAV sandboxes and real Postgres. The only stand-in is the model in the stage 2

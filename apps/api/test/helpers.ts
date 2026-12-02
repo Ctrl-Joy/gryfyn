@@ -15,6 +15,12 @@ export const TEST_TOKEN = 'test-token-' + 'x'.repeat(24);
 
 export function testConfig(overrides: Record<string, string> = {}): Config {
   return loadConfig({
+    // Placeholders so unit tests that only need a Config run without NAV or Postgres; e2e suites check the real
+    // variables themselves and skip when they are unset.
+    GRYFYN_DATABASE_URL: 'postgres://unset@127.0.0.1:1/unset',
+    NAV_URL: 'http://127.0.0.1:1',
+    NAV_TOKEN: 'nav_unset',
+    NAV_WORKSPACE_ID: 'ws_unset',
     ...process.env,
     GRYFYN_API_TOKEN: TEST_TOKEN,
     GRYFYN_DATA_DIR: mkdtempSync(path.join(tmpdir(), 'gryfyn-data-')),
