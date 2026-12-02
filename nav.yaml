@@ -51,6 +51,10 @@ services:
         sync: false
       - key: GRYFYN_MANTIS_MODE
         value: github
+      # "1" when MANTIS runs as a private NAV service with MANTIS_AUTH_MODE=dev (http://mantis:8080): GRYFYN uses its
+      # dev login over the private network instead of a service token.
+      - key: GRYFYN_MANTIS_DEV_LOGIN
+        sync: false
       # Automations: the GitHub webhook secret (POST /api/v1/hooks/github) and the Sentry integration's client
       # secret (POST /api/v1/hooks/sentry). Unset: that hook endpoint is off.
       - key: GRYFYN_GITHUB_WEBHOOK_SECRET

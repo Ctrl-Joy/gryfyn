@@ -146,6 +146,12 @@ export class SessionService {
     while (this.#inflight.size) await Promise.all([...this.#inflight]);
   }
 
+  /** Environment of every workspace: the session id, no git prompts, and a git identity so commits work. */
+  #sandboxEnv(id: string): Record<string, string> {
+    const name = this.#cfg.GRYFYN_GIT_AUTHOR_NAME, email = this.#cfg.GRYFYN_GIT_AUTHOR_EMAIL;
+    return { GRYFYN_SESSION_ID: id, GIT_TERMINAL_PROMPT: '0', GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+  }
+
   /** Newer NAV options, sent only when configured so an older NAV is unaffected. */
   #sandboxExtras(): { allowedHosts?: string[]; ports?: number[]; networkAccess?: 'egress' } {
     const out: { allowedHosts?: string[]; ports?: number[]; networkAccess?: 'egress' } = {};
@@ -194,7 +200,7 @@ export class SessionService {
         plan: this.#cfg.GRYFYN_SANDBOX_PLAN,
         networkAccess: this.#cfg.GRYFYN_SANDBOX_NETWORK,
         ttlSeconds: this.#ttlFor(s.deadlineAt),
-        env: { GRYFYN_SESSION_ID: id, GIT_TERMINAL_PROMPT: '0' },
+        env: this.#sandboxEnv(id),
         ...this.#sandboxExtras(),
       });
       created = sb.id;
@@ -372,7 +378,7 @@ export class SessionService {
       const sb = await this.#nav.createSandbox({
         name: `gryfyn-${id}`, snapshotId: s.snapshotId!, plan: this.#cfg.GRYFYN_SANDBOX_PLAN,
         networkAccess: this.#cfg.GRYFYN_SANDBOX_NETWORK, ttlSeconds: this.#ttlFor(s.deadlineAt),
-        env: { GRYFYN_SESSION_ID: id, GIT_TERMINAL_PROMPT: '0' },
+        env: this.#sandboxEnv(id),
         ...this.#sandboxExtras(),
       });
       created = sb.id;

@@ -16,6 +16,9 @@ const schema = z.object({
   /** Workspace image. Must contain git and tar; node:22-bookworm also has python3, make and gcc. */
   GRYFYN_SANDBOX_IMAGE: z.string().default('node:22-bookworm'),
   GRYFYN_SANDBOX_PLAN: z.string().default('medium'),
+  /** Git identity for commits made in workspaces (the agent's and a human's in the terminal). Images ship with none. */
+  GRYFYN_GIT_AUTHOR_NAME: z.string().default('GRYFYN'),
+  GRYFYN_GIT_AUTHOR_EMAIL: z.string().default('gryfyn@users.noreply.github.com'),
   /** Network for agent sandboxes: 'none' (default, safest) or 'egress' (NAV's filtered egress bridge). */
   GRYFYN_SANDBOX_NETWORK: z.enum(['none', 'egress']).default('none'),
   /**
