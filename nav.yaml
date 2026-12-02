@@ -1,0 +1,102 @@
+# Deploy GRYFYN on NAV: `POST /workspaces/:ws/blueprints {name, repoUrl, branch}` (or Dashboard → Blueprints).
+# GRYFYN then runs on NAV, keeps its state in a NAV-managed Postgres, and creates its agent workspaces as NAV
+# sandboxes in the workspace named by NAV_WORKSPACE_ID. Nothing here depends on another hosting provider.
+# A token GRYFYN and its pipeline share, generated once by NAV.
+envVarGroups:
+  - name: gryfyn-pipeline
+    envVars:
+      - key: GRYFYN_PIPELINE_TOKEN
+        generateValue: true
+
+databases:
+  - name: gryfyn-db
+    databaseName: gryfyn
+    user: gryfyn
+
+services:
+  - type: web
+    name: gryfyn
+    runtime: docker
+    dockerfilePath: Dockerfile
+    healthCheckPath: /api/v1/health
+    # One instance is enough to start; more are safe (agent runs are leased, events fan out over Postgres NOTIFY).
+    numInstances: 1
+    envVars:
+      - key: GRYFYN_DATABASE_URL
+        fromDatabase: { name: gryfyn-db, property: connectionString }
+      - key: GRYFYN_API_TOKEN
+        generateValue: true
+      - key: GRYFYN_HOST
+        value: 0.0.0.0
+      # Your NAV control plane as GRYFYN should reach it, e.g. https://dashboard.<your-nav-domain>.
+      - key: NAV_URL
+        sync: false
+      # A NAV API key (Account → API keys) with the developer role in NAV_WORKSPACE_ID.
+      - key: NAV_TOKEN
+        sync: false
+      - key: NAV_WORKSPACE_ID
+        sync: false
+      # Optional. Without it GRYFYN runs sessions (workspaces, exec, terminal, events) but no agent.
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: GRYFYN_SANDBOX_IMAGE
+        value: node:22-bookworm
+      # Delivery: a GitHub token with contents + pull-requests write on the repositories GRYFYN works on.
+      - key: GRYFYN_GITHUB_TOKEN
+        sync: false
+      # Review: your MANTIS (e.g. also deployed on NAV) and a MANTIS service token. Unset: PRs stay unreviewed drafts.
+      - key: GRYFYN_MANTIS_URL
+        sync: false
+      - key: GRYFYN_MANTIS_TOKEN
+        sync: false
+      - key: GRYFYN_MANTIS_MODE
+        value: github
+      # "1" when MANTIS runs as a private NAV service with MANTIS_AUTH_MODE=dev (http://mantis:8080): GRYFYN uses its
+      # dev login over the private network instead of a service token.
+      - key: GRYFYN_MANTIS_DEV_LOGIN
+        sync: false
+      # Automations: the GitHub webhook secret (POST /api/v1/hooks/github) and the Sentry integration's client
+      # secret (POST /api/v1/hooks/sentry). Unset: that hook endpoint is off.
+      - key: GRYFYN_GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: GRYFYN_SENTRY_CLIENT_SECRET
+        sync: false
+      # Notifications: {"ops": {"type": "slack", "url": "<incoming webhook URL>"}}; the URLs are secrets.
+      - key: GRYFYN_NOTIFY_CHANNELS
+        sync: false
+      # Needs a NAV with the platform fixes (Ctrl-Joy/nav gryfyn-platform-fixes); leave unset on an older NAV.
+      # Ports humans can open as live previews of a workspace, e.g. [3000,5173,8080].
+      - key: GRYFYN_SANDBOX_PREVIEW_PORTS
+        sync: false
+      # Egress allowlist for workspaces, e.g. ["registry.npmjs.org","pypi.org","files.pythonhosted.org"].
+      - key: GRYFYN_SANDBOX_ALLOWED_HOSTS
+        sync: false
+      # PR previews: {"<owner>/<repo>": "<NAV service id or slug>"} for repositories NAV deploys in this workspace.
+      - key: GRYFYN_PREVIEW_SERVICES
+        sync: false
+      # The error-to-PR pipeline below; automations with `pipeline: true` hand their events to it.
+      - key: GRYFYN_PIPELINE_WORKFLOW
+        value: gryfyn-pipeline
+      - fromGroup: gryfyn-pipeline
+
+  # GRYFYN's error-to-PR pipeline on NAV Workflows (apps/pipeline): drives each event through session, agent,
+  # delivery and review with recorded, retried steps, and reports the outcome back to GRYFYN.
+  - type: workflow
+    name: gryfyn-pipeline
+    rootDir: apps/pipeline
+    envVars:
+      - key: GRYFYN_URL
+        fromService: { name: gryfyn, property: hostport }
+      - key: GRYFYN_PIPELINE_POLL_SECONDS
+        value: 60
+      # "1" on a NAV with workflow signals: wait for GRYFYN's signal instead of polling every minute.
+      - key: GRYFYN_PIPELINE_SIGNALS
+        value: "0"
+      - fromGroup: gryfyn-pipeline
+
+  # The public landing page (apps/web/public/landing): a static site served by NAV's edge, no build step.
+  # GRYFYN also serves it at /landing/; this gives it its own address (and custom domain, if you add one).
+  - type: static
+    name: gryfyn-landing
+    rootDir: apps/web/public/landing
+    staticPublishPath: .

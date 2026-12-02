@@ -1,0 +1,63 @@
+# Builds and publishes the GRYFYN workspace image (images/workspace) to GitHub Container Registry with the
+# workflow's own token: no personal credentials. Tags: the Playwright version + commit, and `latest` from main.
+name: workspace image
+
+on:
+  push:
+    paths:
+      - images/workspace/**
+      - .github/workflows/workspace-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: workspace-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/ctrl-joy/gryfyn-workspace
+  PLAYWRIGHT: "1.64.1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags
+        id: tags
+        run: |
+          tags="${IMAGE}:pw${PLAYWRIGHT}-${GITHUB_SHA::12}"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then tags="${tags},${IMAGE}:pw${PLAYWRIGHT},${IMAGE}:latest"; fi
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: images/workspace
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: "Smoke test (as NAV runs sandboxes: read-only root, fresh /workspace volume, tmpfs $HOME, no network, no capabilities)"
+        run: |
+          image="${IMAGE}:pw${PLAYWRIGHT}-${GITHUB_SHA::12}"
+          docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev --tmpfs /home/sandbox:rw,nosuid,nodev -e HOME=/home/sandbox \
+            --mount type=volume,dst=/workspace --network none --cap-drop ALL --security-opt no-new-privileges --init \
+            "$image" sh -c 'set -e
+              test "$(id -u)" != 0 || { echo "workspace image must not run as root"; exit 1; }
+              touch /workspace/.w "$HOME/.w" /tmp/.w
+              git config --global user.name smoke
+              node /opt/gryfyn/browser.mjs --self-test && git --version && make --version | head -1'

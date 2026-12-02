@@ -1,0 +1,9 @@
+node_modules
+.git
+.env
+.env.*
+.gryfyn
+docs
+apps/api/test
+apps/web/dist
+apps/web/node_modules
