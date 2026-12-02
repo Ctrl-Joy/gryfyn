@@ -161,6 +161,9 @@ without API cost. Tests are skipped unless the NAV and database variables are se
 Docker bridge gateway `172.17.0.1`; NAV builds apps/pipeline from a local git server), and
 `GRYFYN_TEST_MANTIS_URL` (a MANTIS with `MANTIS_AUTH_MODE=dev` and `MANTIS_LOCAL_REPO_ROOTS=/tmp/gryfyn-review-mirror`).
 
+`npm test` first installs apps/pipeline's own dependencies (the root `pretest` script), because apps/pipeline is not
+an npm workspace.
+
 ```bash
 npm test
 ```
