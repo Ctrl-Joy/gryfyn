@@ -49,9 +49,11 @@ GRYFYN uses these when the NAV has them and falls back otherwise (an older NAV a
 | Slugs on `/services/:id`; branch previews without duplicates | `GRYFYN_PREVIEW_SERVICES` may name a service by slug. |
 | Image digest cache, Docker Hub fallback, registry mirror and credentials; default health check; configurable open-files limit | Operator settings; nothing for GRYFYN to change. |
 
-Still missing in NAV: extending a sandbox's TTL (`PATCH /sandboxes/:id {ttlSeconds}`); the sandbox image allowlist is
-only an operator setting (`NAV_SANDBOX_IMAGES`, and its defaults have no image with git); `allowedHosts` is documented
-as implying egress but is refused without `networkAccess: "egress"`.
+Added by Ctrl-Joy/nav#2 (sandbox-followups): `PATCH /sandboxes/:id {ttlSeconds, name}` extends a running sandbox or
+sets the TTL a paused one gets on resume; a per-workspace sandbox image allowlist
+(`GET`/`PUT /workspaces/:ws/sandbox-images`, admin; off with `NAV_SANDBOX_WORKSPACE_IMAGES=0`) whose defaults include
+the git-capable images `buildpack-deps:bookworm-scm`, `node:22-bookworm` and `python:3.13-bookworm`; and
+`allowedHosts` now always implies `networkAccess: "egress"`. GRYFYN does not use the TTL extension yet.
 
 ## Gaps and how GRYFYN handles them (on a NAV without the fixes)
 | Gap | Handling |
